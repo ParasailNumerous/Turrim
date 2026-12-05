@@ -14,7 +14,7 @@ index 9a9bc9e..54a8dee 100755
  
 +def upstreamVersionName = "1.11.1"
 +def upstreamVersionCode = 19L
-+def turrimRevision = 2
++def turrimRevision = 3
 +def turrimVersionCode = upstreamVersionCode * 100L + turrimRevision
 +
 +if (turrimRevision < 0 || turrimRevision > 99 || upstreamVersionCode < 1 ||

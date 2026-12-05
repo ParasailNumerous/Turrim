@@ -1,0 +1,199 @@
+From e8b8a14e1e746f37479370c21c42ab32a107a1dd Mon Sep 17 00:00:00 2001
+From: Turrim <patches@turrim.invalid>
+Date: Sat, 5 Dec 2026 01:33:43 -0500
+Subject: [PATCH] Fit media, inbox, and profile overlays to mobile screens
+
+---
+ mstyle.css | 179 +++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 179 insertions(+)
+
+diff --git a/mstyle.css b/mstyle.css
+index a79e49c..443cd34 100644
+--- a/mstyle.css
++++ b/mstyle.css
+@@ -35,3 +35,182 @@ div[class^="prompt_"] {
+     min-inline-size: 0;
+     max-inline-size: 100%;
+ }
++
++/* Keep the media stage between the toolbar and the message attribution. */
++[class^="layer_"]:has(> [role="dialog"] > [class*="carouselModal_"]) {
++    padding-block: 0;
++}
++
++[role="dialog"]:has(> [class*="carouselModal_"]) {
++    position: absolute;
++    inset: 0;
++}
++
++[role="dialog"] > [class*="carouselModal_"] {
++    background: var(--black, #000) !important;
++    box-sizing: border-box;
++    display: grid;
++    grid-template-columns: 40px minmax(0, 1fr) 40px;
++    grid-template-rows: 48px minmax(0, 1fr) auto auto;
++    gap: 8px;
++    inline-size: 100%;
++    max-inline-size: 100%;
++    min-inline-size: 0;
++    max-block-size: 100dvh;
++    margin: 0;
++    padding: 8px 12px;
++    border-radius: 0;
++
++    [class*="topBar_"] {
++        display: contents;
++    }
++
++    [class*="closeButton_"] {
++        grid-area: 1 / 1;
++        place-self: center;
++        position: relative;
++        inset: auto;
++    }
++
++    [class*="actionButtons_"] {
++        grid-area: 1 / 2 / 2 / 4;
++        place-self: center end;
++        max-inline-size: 100%;
++    }
++
++    [class*="mediaContainer_"] {
++        grid-area: 2 / 1 / 3 / 4;
++        min-inline-size: 0;
++        min-block-size: 0;
++        container-type: size;
++    }
++
++    [class*="mediaContainer_"] > div {
++        max-inline-size: 100%;
++        max-block-size: 100%;
++    }
++
++    [class*="mediaContainer_"] :is(img, video):not(:fullscreen) {
++        max-inline-size: 100cqw;
++        max-block-size: 100cqh;
++        object-fit: contain;
++    }
++
++    [class*="navPrev_"] {
++        grid-area: 2 / 1;
++    }
++
++    [class*="navNext_"] {
++        grid-area: 2 / 3;
++    }
++
++    [class*="galleryContainer_"] {
++        grid-area: 3 / 1 / 4 / 4;
++        min-inline-size: 0;
++        translate: none;
++    }
++
++    &:has([class*="authorAvatar_"])::before {
++        content: "";
++        grid-area: 4 / 1 / 5 / 4;
++        margin-inline: -12px;
++        margin-block-end: -8px;
++        background: var(--background-base-low);
++    }
++
++    [class*="authorAvatar_"] {
++        grid-area: 4 / 1;
++        align-self: center;
++        margin-block: 8px;
++    }
++
++    [class*="author_"] {
++        grid-area: 4 / 2 / 5 / 4;
++        max-inline-size: 100%;
++    }
++}
++
++/* The popout is positioned against the toolbar before its contents are measured. */
++[id^="popout_"]:has([class*="inboxTitle_"]) {
++    position: fixed !important;
++    inset-inline: 0 !important;
++    max-inline-size: 100%;
++}
++
++:is(.container_uTMZTY, [class*="messagesPopoutWrap_"]):has([class*="inboxTitle_"]) {
++    inline-size: 100dvw;
++    min-inline-size: 0;
++    max-inline-size: 100%;
++
++    [class*="headerTitle_"] {
++        inline-size: auto;
++    }
++
++    [role="tablist"] {
++        overflow-x: auto;
++        scrollbar-width: none;
++    }
++
++    [role="tab"] {
++        flex: 1 0 auto;
++        padding-inline: 8px;
++    }
++}
++
++/* Stack the profile and activity in a single scrollable sheet. */
++[class^="layer_"]:has([role="dialog"] .user-profile-modal-v2) {
++    justify-content: end;
++    padding-block: 0;
++}
++
++[role="dialog"]:has(.user-profile-modal-v2) {
++    inline-size: 100%;
++    min-inline-size: 0;
++}
++
++[role="dialog"] > [class*="root_"]:has(.user-profile-modal-v2) {
++    --custom-modal-v2-width: 100dvw;
++    --custom-modal-v2-max-width: 100%;
++    --custom-modal-v2-height: min(88dvh, 800px);
++    --custom-modal-v2-min-height: 0px;
++    --custom-modal-v2-profile-width: 100%;
++    --custom-modal-v2-profile-card-padding: 16px;
++    --custom-modal-v2-header-button-top: 8px;
++    inline-size: 100%;
++    min-inline-size: 0;
++    max-inline-size: 100%;
++    margin: 0;
++
++    [class*="layoutContainer_"] {
++        min-inline-size: 0;
++        max-inline-size: 100%;
++    }
++
++    .user-profile-modal-v2 {
++        border-radius: 24px 24px 0 0;
++        overflow: hidden;
++    }
++
++    [class*="profileContentInner_"] {
++        box-sizing: border-box;
++        block-size: 100%;
++        display: block;
++        padding: 0;
++        overflow-y: auto;
++    }
++
++    [class*="profileContentColumns_"] {
++        flex-direction: column;
++    }
++
++    [class*="profileBody_"] {
++        flex: none;
++        overflow: visible !important;
++        overflow-wrap: anywhere;
++        padding-inline: 16px;
++    }
++
++    [class*="profileButtons_"] {
++        flex-wrap: wrap;
++    }
++}
+-- 
+2.47.3
+
