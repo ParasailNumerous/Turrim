@@ -1,0 +1,24 @@
+From 87a748803033a3b6cb8803d800704b385f573966 Mon Sep 17 00:00:00 2001
+From: Turrim <patches@turrim.invalid>
+Date: Sat, 5 Dec 2026 01:11:30 -0500
+Subject: [PATCH 11/11] Restore the debug application ID suffix
+
+---
+ app/build.gradle | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 48a01de..1e1e97e 100755
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -59,6 +59,10 @@ android {
+     }
+ 
+     buildTypes {
++        debug {
++            applicationIdSuffix ".debug"
++        }
++
+         release {
+             minifyEnabled true
+             shrinkResources true
