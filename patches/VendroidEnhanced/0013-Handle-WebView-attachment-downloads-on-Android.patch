@@ -1,0 +1,104 @@
+From 68b9aa23c284e2368f83bcffa2ac54abe5699882 Mon Sep 17 00:00:00 2001
+From: Turrim <patches@turrim.invalid>
+Date: Sat, 5 Dec 2026 01:58:25 -0500
+Subject: [PATCH] Handle WebView attachment downloads on Android
+
+---
+ .../java/com/nin0dev/vendroid/MainActivity.kt |  2 +
+ .../vendroid/webview/AttachmentDownloads.kt   | 53 +++++++++++++++++++
+ app/src/main/res/values/strings.xml           |  1 +
+ 3 files changed, 56 insertions(+)
+ create mode 100644 app/src/main/java/com/nin0dev/vendroid/webview/AttachmentDownloads.kt
+
+diff --git a/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt b/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
+index b4cea05..97baec7 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
+@@ -29,6 +29,7 @@ import com.google.gson.Gson
+ import com.nin0dev.vendroid.utils.Constants
+ import com.nin0dev.vendroid.utils.Logger.e
+ import com.nin0dev.vendroid.utils.UpdateData
++import com.nin0dev.vendroid.webview.AttachmentDownloads
+ import com.nin0dev.vendroid.webview.DiscordLayout
+ import com.nin0dev.vendroid.webview.HttpClient.fetchVencord
+ import com.nin0dev.vendroid.webview.VChromeClient
+@@ -193,6 +194,7 @@ class MainActivity : Activity() {
+         val webViewClient = VWebviewClient(::onDocumentLoaded, ::showDiscordContent)
+         wv!!.webViewClient = webViewClient
+         wv!!.webChromeClient = chromeClient
++        wv!!.setDownloadListener(AttachmentDownloads(this))
+         discordLayout = DiscordLayout(this, wv!!)
+         window.decorView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+             scheduleLayoutCheck()
+diff --git a/app/src/main/java/com/nin0dev/vendroid/webview/AttachmentDownloads.kt b/app/src/main/java/com/nin0dev/vendroid/webview/AttachmentDownloads.kt
+new file mode 100644
+index 0000000..028575b
+--- /dev/null
++++ b/app/src/main/java/com/nin0dev/vendroid/webview/AttachmentDownloads.kt
+@@ -0,0 +1,53 @@
++package com.nin0dev.vendroid.webview
++
++import android.app.DownloadManager
++import android.content.Context
++import android.os.Environment
++import android.webkit.DownloadListener
++import android.webkit.URLUtil
++import android.widget.Toast
++import androidx.core.net.toUri
++import com.nin0dev.vendroid.R
++
++internal class AttachmentDownloads(private val context: Context) : DownloadListener {
++    override fun onDownloadStart(
++        url: String,
++        userAgent: String?,
++        contentDisposition: String?,
++        mimeType: String?,
++        contentLength: Long
++    ) {
++        val uri = url.toUri()
++        if (uri.scheme != "https" || uri.host.isNullOrBlank() || uri.userInfo != null) {
++            showFailure()
++            return
++        }
++
++        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
++            .map { if (it == '/' || it == '\\' || it.isISOControl()) '_' else it }
++            .joinToString("")
++            .trim()
++            .takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "attachment"
++
++        try {
++            val request = DownloadManager.Request(uri)
++                .setTitle(fileName)
++                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
++                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
++            if (!userAgent.isNullOrBlank()) {
++                request.addRequestHeader("User-Agent", userAgent)
++            }
++            context.getSystemService(DownloadManager::class.java).enqueue(request)
++        } catch (_: IllegalArgumentException) {
++            showFailure()
++        } catch (_: IllegalStateException) {
++            showFailure()
++        } catch (_: SecurityException) {
++            showFailure()
++        }
++    }
++
++    private fun showFailure() {
++        Toast.makeText(context, R.string.attachment_download_failed, Toast.LENGTH_SHORT).show()
++    }
++}
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 29a6af9..3b8c8f1 100755
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -36,4 +36,5 @@
+     <string name="save_exit"><![CDATA[Save & exit]]></string>
+     <string name="force_update">Reload client mod</string>
+     <string name="force_update_desc">Start Turrim and reload the configured client mod. The packaged Vencord is used when available.</string>
++    <string name="attachment_download_failed">Couldn’t start the download.</string>
+ </resources>
+-- 
+2.47.3
+

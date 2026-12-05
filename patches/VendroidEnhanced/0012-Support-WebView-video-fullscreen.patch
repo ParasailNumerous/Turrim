@@ -1,0 +1,148 @@
+From 4e22fb6c65dfc3c986d6a697a6253c73d15c8d61 Mon Sep 17 00:00:00 2001
+From: Turrim <patches@turrim.invalid>
+Date: Sat, 5 Dec 2026 01:58:55 -0500
+Subject: [PATCH] Support WebView video fullscreen
+
+---
+ .../java/com/nin0dev/vendroid/MainActivity.kt |  6 +-
+ .../nin0dev/vendroid/webview/VChromeClient.kt | 76 +++++++++++++++++++
+ 2 files changed, 81 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt b/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
+index b4cea05..3e386d0 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
+@@ -49,6 +49,7 @@ import org.json.JSONObject
+ class MainActivity : Activity() {
+     private var wvInitialized = false
+     private var wv: WebView? = null
++    private val chromeClient = VChromeClient(this)
+     private lateinit var discordLayout: DiscordLayout
+     private var stoppedAt: Long? = null
+     private val refreshDiscordLayout = Runnable { updateDiscordLayout() }
+@@ -192,7 +193,7 @@ class MainActivity : Activity() {
+         setupQuickCss()
+         val webViewClient = VWebviewClient(::onDocumentLoaded, ::showDiscordContent)
+         wv!!.webViewClient = webViewClient
+-        wv!!.setWebChromeClient(VChromeClient(this))
++        wv!!.webChromeClient = chromeClient
+         discordLayout = DiscordLayout(this, wv!!)
+         window.decorView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+             scheduleLayoutCheck()
+@@ -294,6 +295,7 @@ class MainActivity : Activity() {
+     }
+ 
+     private fun handleBack() {
++        if (chromeClient.exitFullscreen()) return
+         val view = wv ?: return
+         view.evaluateJavascript("window.VencordMobile?.onBackPress() === true") { handled ->
+             if (handled != "true") {
+@@ -349,6 +351,8 @@ class MainActivity : Activity() {
+     }
+ 
+     override fun onDestroy() {
++        chromeClient.exitFullscreen()
++        chromeClient.onHideCustomView()
+         window.decorView.removeCallbacks(refreshDiscordLayout)
+         wv?.let {
+             it.removeCallbacks(revealContent)
+diff --git a/app/src/main/java/com/nin0dev/vendroid/webview/VChromeClient.kt b/app/src/main/java/com/nin0dev/vendroid/webview/VChromeClient.kt
+index 931b090..bf95c12 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/webview/VChromeClient.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/webview/VChromeClient.kt
+@@ -1,12 +1,19 @@
+ package com.nin0dev.vendroid.webview
+ 
+ import android.content.ActivityNotFoundException
++import android.graphics.Color
+ import android.net.Uri
++import android.view.View
++import android.view.ViewGroup
++import android.view.ViewGroup.LayoutParams.MATCH_PARENT
++import android.view.WindowInsets
++import android.view.WindowInsetsController
+ import android.webkit.ConsoleMessage
+ import android.webkit.ConsoleMessage.MessageLevel
+ import android.webkit.ValueCallback
+ import android.webkit.WebChromeClient
+ import android.webkit.WebView
++import android.widget.FrameLayout
+ import com.nin0dev.vendroid.MainActivity
+ import com.nin0dev.vendroid.utils.Logger.d
+ import com.nin0dev.vendroid.utils.Logger.e
+@@ -15,6 +22,75 @@ import com.nin0dev.vendroid.utils.Logger.w
+ import java.util.Locale
+ 
+ class VChromeClient(private val activity: MainActivity) : WebChromeClient() {
++    private class Fullscreen(
++        val overlay: FrameLayout,
++        val callback: CustomViewCallback,
++        val visibleBars: Int,
++        val barsBehavior: Int,
++        val content: View,
++        val contentAccessibility: Int,
++    ) {
++        var exitRequested = false
++    }
++
++    private val fullscreenBars = WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars()
++    private var fullscreen: Fullscreen? = null
++
++    override fun onShowCustomView(view: View, callback: CustomViewCallback) {
++        val window = activity.window
++        val decor = window.decorView as ViewGroup
++        val controller = window.insetsController
++        if (fullscreen != null || controller == null || activity.isFinishing || activity.isDestroyed) {
++            callback.onCustomViewHidden()
++            return
++        }
++
++        val insets = decor.rootWindowInsets
++        val statusBars = WindowInsets.Type.statusBars()
++        val navigationBars = WindowInsets.Type.navigationBars()
++        var visibleBars = 0
++        if (insets?.isVisible(statusBars) != false) visibleBars = visibleBars or statusBars
++        if (insets?.isVisible(navigationBars) != false) visibleBars = visibleBars or navigationBars
++
++        val content = activity.findViewById<View>(android.R.id.content)
++        val overlay = FrameLayout(activity).apply {
++            setBackgroundColor(Color.BLACK)
++            isClickable = true
++            addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
++        }
++        fullscreen = Fullscreen(
++            overlay, callback, visibleBars, controller.systemBarsBehavior,
++            content, content.importantForAccessibility,
++        )
++        content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++        // The activity content applies safe-area padding. The fullscreen view uses the decor bounds.
++        decor.addView(overlay, ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT))
++        controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
++        controller.hide(fullscreenBars)
++    }
++
++    override fun onHideCustomView() {
++        val active = fullscreen ?: return
++        fullscreen = null
++        active.overlay.removeAllViews()
++        (active.overlay.parent as? ViewGroup)?.removeView(active.overlay)
++        active.content.importantForAccessibility = active.contentAccessibility
++        activity.window.insetsController?.apply {
++            systemBarsBehavior = active.barsBehavior
++            show(active.visibleBars)
++            hide(fullscreenBars and active.visibleBars.inv())
++        }
++    }
++
++    fun exitFullscreen(): Boolean {
++        val active = fullscreen ?: return false
++        if (!active.exitRequested) {
++            active.exitRequested = true
++            active.callback.onCustomViewHidden()
++        }
++        return true
++    }
++
+     override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
+         val m = String.format(Locale.ENGLISH, "[Javascript] %s @ %d: %s", msg.message(), msg.lineNumber(), msg.sourceId())
+         when (msg.messageLevel()) {
