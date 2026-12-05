@@ -1,0 +1,27 @@
+From 81b4ee82cbbff657839a442a86c9ece76729d883 Mon Sep 17 00:00:00 2001
+From: Turrim <patches@turrim.invalid>
+Date: Sat, 5 Dec 2026 00:35:18 -0500
+Subject: [PATCH 6/6] Restore the full-width mobile channel sidebar
+
+---
+ mstyle.css | 10 ++++------
+ 1 file changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/mstyle.css b/mstyle.css
+index fe411df..a79e49c 100644
+--- a/mstyle.css
++++ b/mstyle.css
+@@ -1,9 +1,7 @@
+-div[class^="sidebarList_"] {
+-    width: calc(var(--screen-width) - 69px) !important;
+-}
+-
+-[class^="sidebar__"] {
+-    width: var(--screen-width);
++/* Size the channel list and account controls from the same mobile sidebar width. */
++[class^="sidebar_"]:not([data-collapsed="true"], [class*="channelListHidden_"]) {
++    --custom-guild-sidebar-width: 100vw;
++    inline-size: var(--custom-guild-sidebar-width);
+ }
+ 
+ /* stylelint-disable-next-line selector-id-pattern */
