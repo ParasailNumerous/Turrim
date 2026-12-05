@@ -1,0 +1,58 @@
+From 1719fdc6dce956dd453aab5e71efbffcdffaff63 Mon Sep 17 00:00:00 2001
+From: Terra <terra@localhost>
+Date: Fri, 4 Dec 2026 23:49:43 -0500
+Subject: [PATCH] Expose automatic and manual Android layout choices
+
+
+diff --git a/settings/settings.tsx b/settings/settings.tsx
+index 03e3223..9002674 100644
+--- a/settings/settings.tsx
++++ b/settings/settings.tsx
+@@ -45,37 +45,22 @@ export const settings: Settings = {
+     },
+   },
+   Customisation: {
+-    splashScreen: {
+-      label: "Splash screen",
+-      type: "select",
+-      description: "Splash screen to show at app launch",
+-      defaultValue: "viggy",
+-      options: [
+-        {
+-          key: "viggy",
+-          label: "Viggy, by Shoritsu",
+-        },
+-        {
+-          key: "shiggy",
+-          label: "Shiggy, by naga_U",
+-        },
+-        {
+-          key: "oneko",
+-          label: "Oneko",
+-        },
+-      ],
+-    },
+     appIcon: {
+       label: "App icon",
+       type: "component",
+       description: "App icon to display on the home screen",
+       component: AppIconPicker,
+     },
+-    desktopMode: {
+-      label: "Desktop mode",
+-      type: "toggle",
+-      description: "Use Discord in desktop mode. Might cause some issues",
+-      defaultValue: false,
++    layoutMode: {
++      label: "Discord layout",
++      type: "select",
++      description: "Auto uses the desktop layout in an Android desktop session. You can also choose a layout manually.",
++      defaultValue: "auto",
++      options: [
++        { key: "auto", label: "Auto" },
++        { key: "mobile", label: "Mobile" },
++        { key: "desktop", label: "Desktop" },
++      ],
+     },
+   },
+   Other: {

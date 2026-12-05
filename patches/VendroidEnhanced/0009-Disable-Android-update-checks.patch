@@ -1,0 +1,18 @@
+From 4a446f17bd4268a07bf59ca1d3e8e589eebd1eaf Mon Sep 17 00:00:00 2001
+From: Terra <terra@localhost>
+Date: Fri, 4 Dec 2026 23:48:21 -0500
+Subject: [PATCH] Disable inherited Android update checks
+
+
+diff --git a/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt b/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
+index 11a83fd..b4cea05 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
+@@ -100,6 +100,7 @@ class MainActivity : Activity() {
+     }
+ 
+     fun checkUpdates(ignoreSetting: Boolean = false) {
++        if (true) return
+         val sPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+         if (sPrefs.getBoolean("checkVDEUpdates", true) || sPrefs.getBoolean(
+                 "checkAnnouncements",

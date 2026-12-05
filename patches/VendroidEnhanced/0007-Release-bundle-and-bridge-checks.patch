@@ -1,0 +1,88 @@
+From 13d24702ee646f43b8c756327d3bb299ec946c3e Mon Sep 17 00:00:00 2001
+From: Terra <terra@localhost>
+Date: Fri, 4 Dec 2026 23:47:35 -0500
+Subject: [PATCH] Verify bundled client assets and preserve the WebView bridge
+ in release builds
+
+
+diff --git a/app/build.gradle b/app/build.gradle
+index b4eaa70..9a9bc9e 100755
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -5,6 +5,36 @@ plugins {
+ 
+ def clientModAssets = providers.gradleProperty("vendroidBundlesDir")
+ 
++def verifyReleaseClientMod = tasks.register('verifyReleaseClientMod') {
++    doLast {
++        if (!clientModAssets.isPresent()) {
++            throw new GradleException('Release requires -PvendroidBundlesDir=<fresh patched client assets>')
++        }
++        def bundle = new File(file(clientModAssets.get()), 'vendroid-bundles/vencord')
++        def script = new File(bundle, 'browser.js')
++        def stylesheet = new File(bundle, 'browser.css')
++        if (!script.isFile() || !stylesheet.isFile() || !new File(bundle, 'browser.js.LEGAL.txt').isFile()) {
++            throw new GradleException('Incomplete Vencord bundle; run the client bundle build task')
++        }
++        def code = script.getText('UTF-8')
++        ['vde-connection-status', 'vde-connection-spinner', 'vendroid:foreground', 'expeditedHeartbeat', 'onDiscordReady',
++         '--connecting-container-fade-duration', 'vc-material-you-palette', '--material-you-accent',
++         'lightAccent', 'darkAccent', 'rolesVersion', 'lightRoles', 'darkRoles',
++         '--material-you-roles-version', '--control-background-primary-default'].each { marker ->
++            if (!code.contains(marker)) {
++                throw new GradleException("Stale/unpatched Vencord bundle: missing ${marker}")
++            }
++        }
++        if (!stylesheet.getText('UTF-8').contains('.vde-connection-status')) {
++            throw new GradleException('Stale/unpatched Vencord stylesheet: reconnect banner missing')
++        }
++    }
++}
++
++tasks.configureEach {
++    if (name == 'preReleaseBuild') dependsOn(verifyReleaseClientMod)
++}
++
+ android {
+     namespace 'com.nin0dev.vendroid'
+     compileSdk 37
+@@ -22,13 +52,16 @@ android {
+         release {
+             minifyEnabled true
+             shrinkResources true
+-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
++            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+         }
+     }
+     compileOptions {
+         sourceCompatibility JavaVersion.VERSION_21
+         targetCompatibility JavaVersion.VERSION_21
+     }
++    kotlinOptions {
++        jvmTarget = '21'
++    }
+ 
+     buildFeatures {
+         buildConfig true
+diff --git a/app/proguard-rules.pro b/app/proguard-rules.pro
+new file mode 100644
+index 0000000..5e9f79b
+--- /dev/null
++++ b/app/proguard-rules.pro
+@@ -0,0 +1,3 @@
++-keepclassmembers class * {
++    @android.webkit.JavascriptInterface <methods>;
++}
+diff --git a/gradle.properties b/gradle.properties
+index fbc2e6f..84a1bd1 100755
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -25,6 +25,7 @@ android.enableAppCompileTimeRClass=false
+ android.usesSdkInManifest.disallowed=false
+ android.uniquePackageNames=false
+ android.dependency.useConstraints=true
+-android.r8.strictFullModeForKeepRules=false
++android.enableR8.fullMode=true
++android.r8.strictFullModeForKeepRules=true
+ android.builtInKotlin=false
+ android.newDsl=false

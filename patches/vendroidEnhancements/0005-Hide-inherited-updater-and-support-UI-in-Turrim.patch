@@ -1,0 +1,99 @@
+From 4447e0103a7d004b8d201a37c8b60a7ada8b0aec Mon Sep 17 00:00:00 2001
+From: Terra <terra@localhost>
+Date: Fri, 4 Dec 2026 23:50:38 -0500
+Subject: [PATCH] Hide inherited updater, support, and developer settings in
+ Turrim
+
+
+diff --git a/index.tsx b/index.tsx
+index 7cbf3b0..21e2e19 100644
+--- a/index.tsx
++++ b/index.tsx
+@@ -35,6 +35,7 @@ function updatePanelsStatus() {
+ }
+ 
+ function showNoSupportModal(name: string = "Vencord") {
++    if (true) return;
+     Alerts.show({
+         title: "Hold on!",
+         body: <>
+@@ -63,14 +64,14 @@ export default definePlugin({
+     commands: [
+         {
+             name: "vde-debug",
+-            description: "Send VendroidEnhanced debug info",
++            description: "Send Turrim debug info",
+             predicate: () => typeof VencordMobileNative.getVersion !== "undefined",
+             execute: () => {
+                 const ver = JSON.parse(VencordMobileNative.getVersion());
+                 return {
+                     content: [
+                         ["Android", ver.androidVersion],
+-                        ["VendroidEnhanced", `[${ver.appVersionName} (${ver.appVersionCode})](<https://git.nin0.dev/nin0/VendroidEnhanced/releases/tag/v${ver.appVersionName}>)`],
++                        ["Turrim", `${ver.appVersionName} (${ver.appVersionCode})`],
+                         ["Device", `${ver.deviceManufacturer} ${ver.deviceModel}`],
+                         ["Client Mod", `${Vencord.Api.isEquicord ? "Equicord" : "Vencord"} ${gitHash}`]
+                     ].map(item => `> **${item[0]}**: ${item[1]}`).join("\n")
+@@ -109,17 +110,17 @@ export default definePlugin({
+     ConnectionStatus,
+     hasNativeBridge: () => Boolean(window.VencordMobileNative),
+     prepareSettings() {
+-        (Vencord.Plugins.plugins.Settings as typeof SettingsPlugin).customEntries.push({
++        (Vencord.Plugins.plugins.Settings as typeof SettingsPlugin).customEntries.push(...[{
+             key: "vc-vdenhanced-updater",
+             title: "Updater",
+             Component: wrapTab(UpdaterTab, "Updater"),
+             Icon: UpdaterIcon
+         }, {
+             key: "vc-vdenhanced-settings",
+-            title: "VendroidEnhanced Settings",
+-            Component: wrapTab(SettingsTab, "VendroidEnhanced Settings"),
++            title: "Turrim Settings",
++            Component: wrapTab(SettingsTab, "Turrim Settings"),
+             Icon: VesktopSettingsIcon
+-        });
++        }].filter(({ key }) => key !== "vc-vdenhanced-updater"));
+     },
+     stop() {
+         window.removeEventListener("vendroid:foreground", resumeGateway);
+@@ -201,6 +202,7 @@ export default definePlugin({
+     },
+     settings: definePluginSettings({
+         allowSupportMessageSending: {
++            hidden: true,
+             description:
+                 "Allow sending messages in the Vencord support channel. DO NOT ASK FOR SUPPORT IN IT FOR VENDROIDENHANCED ISSUES!!",
+             default: false,
+@@ -213,6 +215,7 @@ export default definePlugin({
+         }
+     }),
+     onBeforeMessageSend(c, msg) {
++        if (true) return;
+         if (this.settings.store.allowSupportMessageSending) return;
+ 
+         const label = [VENCORD_SUPPORT_ID, ABANDONWARE_SUPPORT_ID].includes(c)
+diff --git a/settings/components/DevOptions.tsx b/settings/components/DevOptions.tsx
+index 2048f7c..24c68f5 100644
+--- a/settings/components/DevOptions.tsx
++++ b/settings/components/DevOptions.tsx
+@@ -25,6 +25,7 @@ const devOptions: {
+ };
+ 
+ export function showDevOptionsModal() {
++    if (true) return;
+     openModal(props =>
+         <>
+             <ErrorBoundary>
+diff --git a/settings/settings.tsx b/settings/settings.tsx
+index 9002674..df0ef0d 100644
+--- a/settings/settings.tsx
++++ b/settings/settings.tsx
+@@ -82,3 +82,8 @@ export const settings: Settings = {
+     },
+   },
+ };
++
++delete settings.Core.checkVDEUpdates;
++delete settings.Core.checkAnnouncements;
++delete settings.Other.devSettings;
++if (!Object.keys(settings.Other).length) delete settings.Other;

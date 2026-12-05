@@ -1,0 +1,945 @@
+From 595540fac0f9a09efc52883e21cfb8ae031e7c02 Mon Sep 17 00:00:00 2001
+From: Terra <terra@localhost>
+Date: Fri, 4 Dec 2026 23:51:11 -0500
+Subject: [PATCH] Bind Android Material roles and accents to Discord colors
+
+
+diff --git a/index.ts b/index.ts
+index 6056da5..ffd8bf2 100644
+--- a/index.ts
++++ b/index.ts
+@@ -4,19 +4,165 @@
+  * SPDX-License-Identifier: GPL-3.0-or-later
+  */
+ 
+-import { startClientTheme } from "@plugins/clientTheme/utils/styleUtils";
++import { hexToHSL } from "@plugins/clientTheme/utils/colorUtils";
+ import { Devs } from "@utils/constants";
+-import definePlugin from "@utils/types";
++import definePlugin, { StartAt } from "@utils/types";
++
++import { DISCORD_ROLE_ALIASES, MATERIAL_ROLE_NAMES } from "./semanticColors";
++
++const STYLE_ID = "vc-material-you-palette";
++const HEX = /^#[\da-f]{6}$/i;
++type Roles = Record<typeof MATERIAL_ROLE_NAMES[number], string>;
++type Palette = {
++    light: string; dark: string; lightAccent: string; darkAccent: string;
++    rolesVersion: number; lightRoles: Roles; darkRoles: Roles;
++};
++let style: HTMLStyleElement | null = null;
++let observer: MutationObserver | null = null;
++let frame = 0;
++let active = false;
++let paletteSnapshot: Palette | null = null;
++
++function readPalette(): Palette {
++    const native = window.VencordMobileNative;
++    if (typeof native?.getAccentColor !== "function") {
++        throw new Error("Update VendroidEnhanced to use MaterialYou");
++    }
++    const palette = JSON.parse(native.getAccentColor()) as Palette;
++    if (![palette?.light, palette?.dark, palette?.lightAccent, palette?.darkAccent]
++        .every(color => typeof color === "string" && HEX.test(color))) {
++        throw new Error("Update VendroidEnhanced: MaterialYou needs surface and primary accent colors");
++    }
++    if (palette.rolesVersion !== 1 || ![palette.lightRoles, palette.darkRoles].every(roles =>
++        roles && MATERIAL_ROLE_NAMES.every(name => typeof roles[name] === "string" && HEX.test(roles[name])))) {
++        throw new Error("Update VendroidEnhanced: MaterialYou needs the versioned semantic color palette");
++    }
++    return palette;
++}
++
++function readRamps() {
++    const ramps = new Map<string, number>();
++    function visit(rules: CSSRuleList) {
++        for (const rule of rules) {
++            const declaration = (rule as CSSStyleRule).style;
++            if (declaration) {
++                for (const name of declaration) {
++                    if (!/^--(?:neutral|blurple|brand)-\d{1,3}-hsl$/.test(name)) continue;
++                    const match = declaration.getPropertyValue(name).trim().match(/([\d.]+)%\s*$/);
++                    if (match) ramps.set(name, Number(match[1]));
++                }
++            }
++            const nested = (rule as CSSGroupingRule).cssRules;
++            if (nested) visit(nested);
++        }
++    }
++    for (const sheet of document.styleSheets) {
++        const owner = sheet.ownerNode as HTMLElement | null;
++        if (owner === style || owner?.id?.startsWith("vc-clientTheme-")) continue;
++        try { visit(sheet.cssRules); } catch { }
++    }
++    return ramps;
++}
++
++function themeRules(surface: string, accent: string, dark: boolean, ramps: Map<string, number>) {
++    const base = hexToHSL(surface.slice(1));
++    const primary = hexToHSL(accent.slice(1));
++    const neutralBase = ramps.get(dark ? "--neutral-69-hsl" : "--neutral-2-hsl");
++    const brandBase = ramps.get("--blurple-50-hsl") ?? ramps.get("--brand-500-hsl");
++    const clamp = (value: number) => Math.max(0, Math.min(100, value));
++    const lines: string[] = [];
++    for (const [name, lightness] of ramps) {
++        const neutral = name.startsWith("--neutral-");
++        const reference = neutral ? neutralBase : brandBase;
++        if (reference == null) continue;
++        const color = neutral ? base : primary;
++        lines.push(`${name}: ${color.hue} ${color.saturation}% ${clamp(color.lightness + lightness - reference)}%;`);
++        lines.push(`${name.slice(0, -4)}: hsl(var(${name}) / 1);`);
++    }
++    const primaryHsl = `${primary.hue} ${primary.saturation}% ${primary.lightness}%`;
++    for (const name of ["blurple-50", "brand-500"]) {
++        lines.push(`--${name}-hsl: ${primaryHsl};`, `--${name}: ${accent};`);
++    }
++    for (const alpha of [4, 8, 12, 16, 20, 24, 32, 40, 48, 64, 84, 100]) {
++        lines.push(`--opacity-blurple-${alpha}-hsl: ${primaryHsl};`);
++    }
++    lines.push(`--material-you-accent: ${accent};`);
++    return lines.join("\n");
++}
++
++function semanticRules(roles: Roles) {
++    const lines: string[] = [];
++    for (const name of MATERIAL_ROLE_NAMES) {
++        const color = roles[name];
++        const rgb = [1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16)).join(", ");
++        lines.push(`--gm3-sys-color-${name}: ${color};`, `--gm3-sys-color-${name}-rgb: ${rgb};`);
++    }
++    for (const [name, value] of Object.entries(DISCORD_ROLE_ALIASES)) lines.push(`${name}: ${value};`);
++    lines.push("--material-you-roles-version: 1;");
++    return lines.join("\n");
++}
++
++function updateTheme() {
++    if (!active) return;
++    const palette = paletteSnapshot ??= readPalette();
++    const ramps = readRamps();
++    const css = [
++        `.theme-light { ${themeRules(palette.lightRoles.surface, palette.lightRoles.primary, false, ramps)}\n${semanticRules(palette.lightRoles)} }`,
++        `.theme-dark, .theme-darker, .theme-midnight { ${themeRules(palette.darkRoles.surface, palette.darkRoles.primary, true, ramps)}\n${semanticRules(palette.darkRoles)} }`
++    ].join("\n");
++    if (!style) {
++        style = document.createElement("style");
++        style.id = STYLE_ID;
++        document.head.append(style);
++    }
++    if (style.textContent !== css) style.textContent = css;
++}
++
++function scheduleTheme() {
++    if (!active || frame) return;
++    frame = requestAnimationFrame(() => {
++        frame = 0;
++        updateTheme();
++    });
++}
++
++function onForeground() {
++    if (!active) return;
++    paletteSnapshot = readPalette();
++    scheduleTheme();
++}
++
++function onSheetLoad(event: Event) {
++    if (event.target instanceof HTMLLinkElement) scheduleTheme();
++}
+ 
+ export default definePlugin({
+     name: "MaterialYou",
+-    description: "(Experimental) Use Material You dynamic colors",
++    description: "Use Android Material You surfaces and brand accents",
+     authors: [Devs.nin0dev],
++    startAt: StartAt.DOMContentLoaded,
+     start() {
+-        if (!window.VencordMobileNative.getAccentColor) {
+-            throw new Error("Update VendroidEnhanced to use the Plugin");
+-        }
+-        const th = JSON.parse(window.VencordMobileNative.getAccentColor());
+-        startClientTheme((document.documentElement.classList.contains("theme-dark") ? th.dark : th.light).split("#")[1]);
++        if (active) return;
++        paletteSnapshot = readPalette();
++        active = true;
++        updateTheme();
++        observer = new MutationObserver(records => {
++            if (records.some(record => record.target !== style && !style?.contains(record.target))) scheduleTheme();
++        });
++        observer.observe(document.head, { childList: true, subtree: true, characterData: true });
++        document.addEventListener("load", onSheetLoad, true);
++        window.addEventListener("vendroid:foreground", onForeground);
++    },
++    stop() {
++        active = false;
++        observer?.disconnect();
++        observer = null;
++        if (frame) cancelAnimationFrame(frame);
++        frame = 0;
++        document.removeEventListener("load", onSheetLoad, true);
++        window.removeEventListener("vendroid:foreground", onForeground);
++        style?.remove();
++        style = null;
++        paletteSnapshot = null;
+     }
+ });
+diff --git a/semanticColors.ts b/semanticColors.ts
+new file mode 100644
+index 0000000..b41fc4f
+--- /dev/null
++++ b/semanticColors.ts
+@@ -0,0 +1,755 @@
++export const MATERIAL_ROLE_NAMES = [
++    "background",
++    "on-background",
++    "surface",
++    "surface-dim",
++    "surface-bright",
++    "surface-container-lowest",
++    "surface-container-low",
++    "surface-container",
++    "surface-container-high",
++    "surface-container-highest",
++    "on-surface",
++    "surface-variant",
++    "on-surface-variant",
++    "outline",
++    "outline-variant",
++    "primary",
++    "on-primary",
++    "primary-container",
++    "on-primary-container",
++    "secondary",
++    "on-secondary",
++    "secondary-container",
++    "on-secondary-container",
++    "tertiary",
++    "on-tertiary",
++    "tertiary-container",
++    "on-tertiary-container",
++    "error",
++    "on-error",
++    "error-container",
++    "on-error-container",
++    "inverse-surface",
++    "inverse-on-surface",
++    "inverse-primary",
++    "surface-tint",
++    "shadow",
++    "scrim",
++    "primary-fixed",
++    "primary-fixed-dim",
++    "secondary-fixed",
++    "secondary-fixed-dim",
++    "tertiary-fixed",
++    "tertiary-fixed-dim",
++    "on-primary-fixed",
++    "on-primary-fixed-variant",
++    "on-secondary-fixed",
++    "on-secondary-fixed-variant",
++    "on-tertiary-fixed",
++    "on-tertiary-fixed-variant",
++    "ext-positive",
++    "on-ext-positive",
++    "ext-positive-container",
++    "on-ext-positive-container",
++    "ext-info",
++    "on-ext-info",
++    "ext-info-container",
++    "on-ext-info-container",
++    "ext-warning",
++    "on-ext-warning",
++    "ext-warning-container",
++    "on-ext-warning-container",
++    "ext-cyan",
++    "on-ext-cyan",
++    "ext-cyan-container",
++    "on-ext-cyan-container",
++    "ext-orange",
++    "on-ext-orange",
++    "ext-orange-container",
++    "on-ext-orange-container",
++    "ext-pink",
++    "on-ext-pink",
++    "ext-pink-container",
++    "on-ext-pink-container",
++    "ext-purple",
++    "on-ext-purple",
++    "ext-purple-container",
++    "on-ext-purple-container",
++    "ext-yellow",
++    "on-ext-yellow",
++    "ext-yellow-container",
++    "on-ext-yellow-container",
++    "ext-ansi-black",
++    "ext-ansi-red",
++    "ext-ansi-green",
++    "ext-ansi-yellow",
++    "ext-ansi-blue",
++    "ext-ansi-magenta",
++    "ext-ansi-cyan",
++    "ext-ansi-white",
++    "ext-ansi-bright-black",
++    "ext-ansi-bright-red",
++    "ext-ansi-bright-green",
++    "ext-ansi-bright-yellow",
++    "ext-ansi-bright-blue",
++    "ext-ansi-bright-magenta",
++    "ext-ansi-bright-cyan",
++    "ext-ansi-bright-white"
++] as const;
++
++export const DISCORD_ROLE_ALIASES: Record<string, string> = {
++    "--background-base-low": "var(--gm3-sys-color-surface-container-low)",
++    "--background-base-lower": "var(--gm3-sys-color-surface)",
++    "--background-base-lowest": "var(--gm3-sys-color-surface-container)",
++    "--checkbox-border-active": "color-mix(in oklab, var(--gm3-sys-color-outline) 28%, transparent)",
++    "--checkbox-border-default": "var(--gm3-sys-color-outline)",
++    "--checkbox-border-hover": "var(--gm3-sys-color-outline-variant)",
++    "--checkbox-border-selected-default": "color-mix(in oklab, var(--gm3-sys-color-outline) 28%, transparent)",
++    "--checkbox-border-selected-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 28%, transparent)",
++    "--control-connected-border-active": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-connected-border-default": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-connected-border-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-critical-primary-border-active": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-critical-primary-border-default": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-critical-primary-border-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-critical-secondary-border-active": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--control-critical-secondary-border-default": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--control-critical-secondary-border-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--control-critical-secondary-icon-active": "var(--gm3-sys-color-error)",
++    "--control-critical-secondary-icon-default": "var(--gm3-sys-color-error)",
++    "--control-critical-secondary-icon-hover": "var(--gm3-sys-color-error)",
++    "--control-critical-secondary-text-active": "var(--gm3-sys-color-error)",
++    "--control-critical-secondary-text-default": "var(--gm3-sys-color-error)",
++    "--control-critical-secondary-text-hover": "var(--gm3-sys-color-error)",
++    "--control-icon-only-border-active": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--control-icon-only-border-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--control-icon-only-icon-active": "var(--gm3-sys-color-on-surface)",
++    "--control-icon-only-icon-default": "var(--gm3-sys-color-on-surface-variant)",
++    "--control-icon-only-icon-hover": "var(--gm3-sys-color-on-surface)",
++    "--control-overlay-secondary-border-active": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--control-overlay-secondary-border-default": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--control-overlay-secondary-border-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--control-primary-border-active": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-primary-border-default": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-primary-border-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-secondary-border-active": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--control-secondary-border-default": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--control-secondary-border-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--control-secondary-icon-active": "var(--gm3-sys-color-on-surface)",
++    "--control-secondary-icon-default": "var(--gm3-sys-color-on-surface)",
++    "--control-secondary-icon-hover": "var(--gm3-sys-color-on-surface)",
++    "--control-secondary-text-active": "var(--gm3-sys-color-on-surface)",
++    "--control-secondary-text-default": "var(--gm3-sys-color-on-surface)",
++    "--control-secondary-text-hover": "var(--gm3-sys-color-on-surface)",
++    "--ansi-black": "var(--gm3-sys-color-ext-ansi-black)",
++    "--ansi-blue": "var(--gm3-sys-color-ext-ansi-blue)",
++    "--ansi-bright-black": "var(--gm3-sys-color-ext-ansi-bright-black)",
++    "--ansi-bright-blue": "var(--gm3-sys-color-ext-ansi-bright-blue)",
++    "--ansi-bright-cyan": "var(--gm3-sys-color-ext-ansi-bright-cyan)",
++    "--ansi-bright-green": "var(--gm3-sys-color-ext-ansi-bright-green)",
++    "--ansi-bright-magenta": "var(--gm3-sys-color-ext-ansi-bright-magenta)",
++    "--ansi-bright-red": "var(--gm3-sys-color-ext-ansi-bright-red)",
++    "--ansi-bright-white": "var(--gm3-sys-color-ext-ansi-bright-white)",
++    "--ansi-bright-yellow": "var(--gm3-sys-color-ext-ansi-bright-yellow)",
++    "--ansi-cyan": "var(--gm3-sys-color-ext-ansi-cyan)",
++    "--ansi-green": "var(--gm3-sys-color-ext-ansi-green)",
++    "--ansi-magenta": "var(--gm3-sys-color-ext-ansi-magenta)",
++    "--ansi-red": "var(--gm3-sys-color-ext-ansi-red)",
++    "--ansi-white": "var(--gm3-sys-color-ext-ansi-white)",
++    "--ansi-yellow": "var(--gm3-sys-color-ext-ansi-yellow)",
++    "--app-frame-background": "var(--gm3-sys-color-surface-container-lowest)",
++    "--app-frame-border": "color-mix(in oklab, var(--gm3-sys-color-outline-variant) 28%, transparent)",
++    "--app-message-embed-secondary-text": "color-mix(in oklab, var(--gm3-sys-color-on-surface-variant) 70%, transparent)",
++    "--background-accent": "var(--gm3-sys-color-primary-container)",
++    "--background-brand": "var(--gm3-sys-color-primary)",
++    "--background-code": "color-mix(in oklab, var(--gm3-sys-color-primary) 4%, transparent)",
++    "--background-code-addition": "color-mix(in oklab, var(--gm3-sys-color-ext-positive) 12%, transparent)",
++    "--background-code-deletion": "color-mix(in oklab, var(--gm3-sys-color-error) 12%, transparent)",
++    "--background-feedback-critical": "color-mix(in oklab, var(--gm3-sys-color-error) 8%, transparent)",
++    "--background-feedback-info": "color-mix(in oklab, var(--gm3-sys-color-ext-info) 8%, transparent)",
++    "--background-feedback-notification": "var(--gm3-sys-color-error)",
++    "--background-feedback-positive": "color-mix(in oklab, var(--gm3-sys-color-ext-positive) 8%, transparent)",
++    "--background-feedback-warning": "color-mix(in oklab, var(--gm3-sys-color-ext-warning) 8%, transparent)",
++    "--background-mod-muted": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 8%, transparent)",
++    "--background-mod-normal": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 16%, transparent)",
++    "--background-mod-strong": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 24%, transparent)",
++    "--background-mod-subtle": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 12%, transparent)",
++    "--background-scrim": "color-mix(in oklab, var(--gm3-sys-color-scrim) 52%, transparent)",
++    "--background-scrim-lightbox": "color-mix(in oklab, var(--gm3-sys-color-scrim) 92%, transparent)",
++    "--background-secondary-alt": "var(--gm3-sys-color-surface-container-high)",
++    "--background-surface-high": "var(--gm3-sys-color-surface-container-high)",
++    "--background-surface-higher": "var(--gm3-sys-color-surface-container-highest)",
++    "--background-surface-highest": "var(--gm3-sys-color-surface-container-highest)",
++    "--background-tile-gradient-pink-end": "color-mix(in oklab, var(--gm3-sys-color-ext-pink) 30%, transparent)",
++    "--background-tile-gradient-pink-start": "color-mix(in oklab, var(--gm3-sys-color-ext-pink) 10%, transparent)",
++    "--background-voice-muted": "color-mix(in oklab, var(--gm3-sys-color-error) 12%, transparent)",
++    "--badge-background-brand": "var(--gm3-sys-color-primary)",
++    "--badge-background-default": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 16%, transparent)",
++    "--badge-common-background": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 24%, transparent)",
++    "--badge-common-border": "var(--gm3-sys-color-outline-variant)",
++    "--badge-common-text": "var(--gm3-sys-color-on-surface-variant)",
++    "--badge-epic-background": "color-mix(in oklab, var(--gm3-sys-color-ext-purple) 24%, transparent)",
++    "--badge-epic-border-gradient-end": "var(--gm3-sys-color-ext-purple)",
++    "--badge-epic-border-gradient-start": "var(--gm3-sys-color-ext-pink)",
++    "--badge-epic-text": "var(--gm3-sys-color-ext-purple)",
++    "--badge-expressive-background-default": "var(--gm3-sys-color-primary)",
++    "--badge-expressive-text-default": "var(--gm3-sys-color-on-primary)",
++    "--badge-mythic-background": "color-mix(in oklab, var(--gm3-sys-color-ext-orange) 24%, transparent)",
++    "--badge-mythic-border-gradient-end": "var(--gm3-sys-color-ext-orange)",
++    "--badge-mythic-border-gradient-start": "var(--gm3-sys-color-ext-warning)",
++    "--badge-mythic-text": "var(--gm3-sys-color-ext-orange)",
++    "--badge-notification-background": "var(--gm3-sys-color-error)",
++    "--badge-rare-background": "color-mix(in oklab, var(--gm3-sys-color-ext-info) 24%, transparent)",
++    "--badge-rare-border-gradient-end": "var(--gm3-sys-color-ext-info)",
++    "--badge-rare-border-gradient-start": "var(--gm3-sys-color-ext-info)",
++    "--badge-rare-text": "var(--gm3-sys-color-ext-info)",
++    "--badge-text-brand": "var(--gm3-sys-color-on-primary)",
++    "--badge-text-default": "var(--gm3-sys-color-on-surface)",
++    "--bg-surface-raised": "var(--gm3-sys-color-surface-container-high)",
++    "--border-feedback-critical": "color-mix(in oklab, var(--gm3-sys-color-error) 24%, transparent)",
++    "--border-focus": "var(--gm3-sys-color-primary)",
++    "--border-muted": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--border-normal": "color-mix(in oklab, var(--gm3-sys-color-outline) 36%, transparent)",
++    "--border-strong": "color-mix(in oklab, var(--gm3-sys-color-outline) 48%, transparent)",
++    "--border-subtle": "color-mix(in oklab, var(--gm3-sys-color-outline-variant) 28%, transparent)",
++    "--border-voice-muted": "color-mix(in oklab, var(--gm3-sys-color-error) 12%, transparent)",
++    "--card-background-default": "var(--gm3-sys-color-surface-container-low)",
++    "--card-border-default": "color-mix(in oklab, var(--gm3-sys-color-outline-variant) 28%, transparent)",
++    "--card-primary-pressed-bg": "var(--gm3-sys-color-surface-variant)",
++    "--card-secondary-bg": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 12%, transparent)",
++    "--card-secondary-pressed-bg": "var(--gm3-sys-color-surface-variant)",
++    "--channel-background-default": "var(--gm3-sys-color-surface-container-low)",
++    "--channel-icon": "var(--gm3-sys-color-on-surface-variant)",
++    "--channel-text-area-placeholder": "var(--gm3-sys-color-on-surface-variant)",
++    "--channels-default": "var(--gm3-sys-color-on-surface-variant)",
++    "--channeltextarea-background": "var(--gm3-sys-color-surface-variant)",
++    "--chart-brand": "var(--gm3-sys-color-primary)",
++    "--chart-categorical-1": "var(--gm3-sys-color-primary)",
++    "--chart-categorical-10": "var(--gm3-sys-color-ext-warning)",
++    "--chart-categorical-2": "var(--gm3-sys-color-ext-orange)",
++    "--chart-categorical-3": "var(--gm3-sys-color-ext-purple)",
++    "--chart-categorical-4": "var(--gm3-sys-color-ext-cyan)",
++    "--chart-categorical-5": "var(--gm3-sys-color-ext-positive)",
++    "--chart-categorical-6": "var(--gm3-sys-color-ext-pink)",
++    "--chart-categorical-7": "var(--gm3-sys-color-ext-yellow)",
++    "--chart-categorical-8": "var(--gm3-sys-color-error)",
++    "--chart-categorical-9": "var(--gm3-sys-color-ext-info)",
++    "--chart-mono-1": "color-mix(in oklab, var(--gm3-sys-color-primary) 5%, var(--gm3-sys-color-surface))",
++    "--chart-mono-2": "color-mix(in oklab, var(--gm3-sys-color-primary) 15%, var(--gm3-sys-color-surface))",
++    "--chart-mono-3": "color-mix(in oklab, var(--gm3-sys-color-primary) 30%, var(--gm3-sys-color-surface))",
++    "--chart-mono-4": "var(--gm3-sys-color-primary)",
++    "--chart-mono-5": "color-mix(in oklab, var(--gm3-sys-color-primary) 80%, black)",
++    "--chart-mono-6": "color-mix(in oklab, var(--gm3-sys-color-primary) 60%, black)",
++    "--chart-mono-7": "color-mix(in oklab, var(--gm3-sys-color-primary) 40%, black)",
++    "--chart-mono-text-1": "var(--gm3-sys-color-on-surface-variant)",
++    "--chart-mono-text-2": "var(--gm3-sys-color-on-surface)",
++    "--chart-mono-text-3": "var(--gm3-sys-color-on-surface)",
++    "--chart-mono-text-4": "var(--gm3-sys-color-on-primary)",
++    "--chart-mono-text-5": "var(--gm3-sys-color-on-primary)",
++    "--chart-mono-text-6": "var(--gm3-sys-color-on-primary)",
++    "--chart-mono-text-7": "var(--gm3-sys-color-on-surface)",
++    "--chart-negative": "var(--gm3-sys-color-error)",
++    "--chart-neutral": "var(--gm3-sys-color-outline)",
++    "--chart-positive": "var(--gm3-sys-color-ext-positive)",
++    "--chat-background": "var(--gm3-sys-color-surface)",
++    "--chat-background-default": "var(--gm3-sys-color-surface)",
++    "--chat-border": "var(--gm3-sys-color-outline-variant)",
++    "--chat-text-muted": "var(--gm3-sys-color-on-surface-variant)",
++    "--chip-blurple-dark-background": "var(--gm3-sys-color-primary)",
++    "--chip-blurple-dark-text": "var(--gm3-sys-color-on-primary)",
++    "--chip-blurple-light-background": "var(--gm3-sys-color-primary-container)",
++    "--chip-blurple-light-text": "var(--gm3-sys-color-on-primary-container)",
++    "--chip-blurple-medium-background": "var(--gm3-sys-color-primary-container)",
++    "--chip-blurple-medium-text": "var(--gm3-sys-color-on-primary-container)",
++    "--chip-gray-dark-background": "var(--gm3-sys-color-secondary)",
++    "--chip-gray-dark-text": "var(--gm3-sys-color-on-secondary)",
++    "--chip-gray-light-background": "var(--gm3-sys-color-secondary-container)",
++    "--chip-gray-light-text": "var(--gm3-sys-color-on-secondary-container)",
++    "--chip-gray-medium-background": "var(--gm3-sys-color-secondary-container)",
++    "--chip-gray-medium-text": "var(--gm3-sys-color-on-secondary-container)",
++    "--chip-green-dark-background": "var(--gm3-sys-color-ext-positive)",
++    "--chip-green-dark-text": "var(--gm3-sys-color-on-ext-positive)",
++    "--chip-green-light-background": "var(--gm3-sys-color-ext-positive-container)",
++    "--chip-green-light-text": "var(--gm3-sys-color-on-ext-positive-container)",
++    "--chip-green-medium-background": "var(--gm3-sys-color-ext-positive-container)",
++    "--chip-green-medium-text": "var(--gm3-sys-color-on-ext-positive-container)",
++    "--chip-orange-dark-background": "var(--gm3-sys-color-ext-orange)",
++    "--chip-orange-dark-text": "var(--gm3-sys-color-on-ext-orange)",
++    "--chip-orange-light-background": "var(--gm3-sys-color-ext-orange-container)",
++    "--chip-orange-light-text": "var(--gm3-sys-color-on-ext-orange-container)",
++    "--chip-orange-medium-background": "var(--gm3-sys-color-ext-orange-container)",
++    "--chip-orange-medium-text": "var(--gm3-sys-color-on-ext-orange-container)",
++    "--chip-pink-dark-background": "var(--gm3-sys-color-ext-pink)",
++    "--chip-pink-dark-text": "var(--gm3-sys-color-on-ext-pink)",
++    "--chip-pink-light-background": "var(--gm3-sys-color-ext-pink-container)",
++    "--chip-pink-light-text": "var(--gm3-sys-color-on-ext-pink-container)",
++    "--chip-pink-medium-background": "var(--gm3-sys-color-ext-pink-container)",
++    "--chip-pink-medium-text": "var(--gm3-sys-color-on-ext-pink-container)",
++    "--chip-purple-dark-background": "var(--gm3-sys-color-ext-purple)",
++    "--chip-purple-dark-text": "var(--gm3-sys-color-on-ext-purple)",
++    "--chip-purple-light-background": "var(--gm3-sys-color-ext-purple-container)",
++    "--chip-purple-light-text": "var(--gm3-sys-color-on-ext-purple-container)",
++    "--chip-purple-medium-background": "var(--gm3-sys-color-ext-purple-container)",
++    "--chip-purple-medium-text": "var(--gm3-sys-color-on-ext-purple-container)",
++    "--chip-red-dark-background": "var(--gm3-sys-color-error)",
++    "--chip-red-dark-text": "var(--gm3-sys-color-on-error)",
++    "--chip-red-light-background": "var(--gm3-sys-color-error-container)",
++    "--chip-red-light-text": "var(--gm3-sys-color-on-error-container)",
++    "--chip-red-medium-background": "var(--gm3-sys-color-error-container)",
++    "--chip-red-medium-text": "var(--gm3-sys-color-on-error-container)",
++    "--chip-yellow-dark-background": "var(--gm3-sys-color-ext-warning)",
++    "--chip-yellow-dark-text": "var(--gm3-sys-color-on-ext-warning)",
++    "--chip-yellow-light-background": "var(--gm3-sys-color-ext-warning-container)",
++    "--chip-yellow-light-text": "var(--gm3-sys-color-on-ext-warning-container)",
++    "--chip-yellow-medium-background": "var(--gm3-sys-color-ext-warning-container)",
++    "--chip-yellow-medium-text": "var(--gm3-sys-color-on-ext-warning-container)",
++    "--collectibles-tab-gradient-center": "var(--gm3-sys-color-ext-pink)",
++    "--collectibles-tab-gradient-inner": "color-mix(in oklab, var(--gm3-sys-color-ext-pink) 50%, transparent)",
++    "--collectibles-tab-gradient-outer": "color-mix(in oklab, var(--gm3-sys-color-ext-pink) 0%, transparent)",
++    "--content-inventory-media-seekbar-container": "color-mix(in oklab, var(--gm3-sys-color-primary-container) 24%, transparent)",
++    "--content-inventory-overlay-text-primary": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 85%, transparent)",
++    "--content-inventory-overlay-text-secondary": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 70%, transparent)",
++    "--context-menu-backdrop-background": "color-mix(in oklab, var(--gm3-sys-color-scrim) 52%, transparent)",
++    "--control-brand-foreground": "var(--gm3-sys-color-primary)",
++    "--control-brand-foreground-new": "var(--gm3-sys-color-primary)",
++    "--creator-revenue-icon-gradient-end": "var(--gm3-sys-color-ext-cyan)",
++    "--creator-revenue-icon-gradient-start": "var(--gm3-sys-color-ext-cyan)",
++    "--creator-revenue-info-box-background": "color-mix(in oklab, var(--gm3-sys-color-ext-cyan) 10%, transparent)",
++    "--creator-revenue-info-box-border": "var(--gm3-sys-color-ext-cyan)",
++    "--creator-revenue-locked-channel-icon": "var(--gm3-sys-color-ext-cyan)",
++    "--creator-revenue-progress-bar": "var(--gm3-sys-color-ext-cyan)",
++    "--datepicker-range-background-default": "color-mix(in oklab, var(--gm3-sys-color-primary) 40%, transparent)",
++    "--datepicker-range-background-hover": "color-mix(in oklab, var(--gm3-sys-color-primary) 60%, transparent)",
++    "--embed-background": "var(--gm3-sys-color-surface-container-low)",
++    "--embed-background-alternate": "var(--gm3-sys-color-surface-container-high)",
++    "--experimental-avatar-embed-bg": "color-mix(in oklab, var(--gm3-sys-color-scrim) 52%, transparent)",
++    "--expressive-gradient-blue-end": "color-mix(in oklab, var(--gm3-sys-color-ext-info) 80%, transparent)",
++    "--expressive-gradient-blue-start": "color-mix(in oklab, var(--gm3-sys-color-ext-info) 80%, transparent)",
++    "--expressive-gradient-green-end": "color-mix(in oklab, var(--gm3-sys-color-ext-positive) 80%, transparent)",
++    "--expressive-gradient-green-start": "color-mix(in oklab, var(--gm3-sys-color-ext-positive) 80%, transparent)",
++    "--expressive-gradient-nitro-green-end": "color-mix(in oklab, var(--gm3-sys-color-ext-info) 90%, transparent)",
++    "--expressive-gradient-nitro-green-start": "color-mix(in oklab, var(--gm3-sys-color-ext-positive) 90%, transparent)",
++    "--expressive-gradient-nitro-pink-end": "color-mix(in oklab, var(--gm3-sys-color-ext-info) 90%, transparent)",
++    "--expressive-gradient-nitro-pink-start": "color-mix(in oklab, var(--gm3-sys-color-ext-pink) 90%, transparent)",
++    "--expressive-gradient-pink-end": "color-mix(in oklab, var(--gm3-sys-color-ext-pink) 80%, transparent)",
++    "--expressive-gradient-pink-start": "color-mix(in oklab, var(--gm3-sys-color-ext-pink) 80%, transparent)",
++    "--expressive-gradient-purple-end": "color-mix(in oklab, var(--gm3-sys-color-ext-purple) 80%, transparent)",
++    "--expressive-gradient-purple-start": "color-mix(in oklab, var(--gm3-sys-color-ext-purple) 80%, transparent)",
++    "--expressive-gradient-tenure-badge-bronze-end": "color-mix(in oklab, var(--gm3-sys-color-ext-orange) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-bronze-start": "color-mix(in oklab, var(--gm3-sys-color-ext-orange) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-diamond-end": "color-mix(in oklab, var(--gm3-sys-color-ext-purple) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-diamond-start": "color-mix(in oklab, var(--gm3-sys-color-ext-purple) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-emerald-end": "color-mix(in oklab, var(--gm3-sys-color-ext-positive) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-emerald-start": "color-mix(in oklab, var(--gm3-sys-color-ext-positive) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-gold-end": "color-mix(in oklab, var(--gm3-sys-color-ext-warning) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-gold-start": "color-mix(in oklab, var(--gm3-sys-color-ext-warning) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-opal-end": "color-mix(in oklab, var(--gm3-sys-color-ext-info) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-opal-start": "color-mix(in oklab, var(--gm3-sys-color-ext-cyan) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-platinum-end": "color-mix(in oklab, var(--gm3-sys-color-ext-cyan) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-platinum-start": "color-mix(in oklab, var(--gm3-sys-color-ext-cyan) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-ruby-end": "color-mix(in oklab, var(--gm3-sys-color-error) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-ruby-start": "color-mix(in oklab, var(--gm3-sys-color-error) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-silver-end": "color-mix(in oklab, var(--gm3-sys-color-outline) 30%, transparent)",
++    "--expressive-gradient-tenure-badge-silver-start": "color-mix(in oklab, var(--gm3-sys-color-outline) 30%, transparent)",
++    "--gradient-progress-pill-background": "var(--gm3-sys-color-surface-variant)",
++    "--guild-profile-banner-background-default": "var(--gm3-sys-color-outline)",
++    "--home-background": "var(--gm3-sys-color-background)",
++    "--icon-default": "var(--gm3-sys-color-on-surface-variant)",
++    "--icon-feedback-critical": "var(--gm3-sys-color-error)",
++    "--icon-feedback-info": "var(--gm3-sys-color-ext-info)",
++    "--icon-feedback-notification": "var(--gm3-sys-color-error)",
++    "--icon-feedback-positive": "var(--gm3-sys-color-ext-positive)",
++    "--icon-feedback-warning": "var(--gm3-sys-color-ext-warning)",
++    "--icon-invert": "var(--gm3-sys-color-inverse-on-surface)",
++    "--icon-link": "var(--gm3-sys-color-ext-info)",
++    "--icon-muted": "var(--gm3-sys-color-outline)",
++    "--icon-overlay-dark": "var(--gm3-sys-color-scrim)",
++    "--icon-overlay-light": "var(--gm3-sys-color-surface)",
++    "--icon-status-dnd": "var(--gm3-sys-color-error)",
++    "--icon-status-idle": "var(--gm3-sys-color-ext-warning)",
++    "--icon-status-offline": "var(--gm3-sys-color-outline)",
++    "--icon-status-online": "var(--gm3-sys-color-ext-positive)",
++    "--icon-strong": "var(--gm3-sys-color-on-surface)",
++    "--icon-subtle": "var(--gm3-sys-color-on-surface-variant)",
++    "--icon-transparent": "color-mix(in oklab, var(--gm3-sys-color-surface) 0%, transparent)",
++    "--icon-voice-connected": "var(--gm3-sys-color-ext-positive)",
++    "--icon-voice-disconnected": "var(--gm3-sys-color-error)",
++    "--icon-voice-muted": "var(--gm3-sys-color-error)",
++    "--icon-voice-speaking": "var(--gm3-sys-color-ext-positive)",
++    "--interactive-accent-background-active": "var(--gm3-sys-color-primary-container)",
++    "--interactive-accent-background-default": "color-mix(in oklab, var(--gm3-sys-color-primary) 12%, transparent)",
++    "--interactive-accent-background-hover": "var(--gm3-sys-color-primary-container)",
++    "--interactive-accent-background-selected": "var(--gm3-sys-color-primary)",
++    "--interactive-background-active": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 16%, transparent)",
++    "--interactive-background-hover": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 12%, transparent)",
++    "--interactive-background-selected": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 24%, transparent)",
++    "--interactive-icon-active": "var(--gm3-sys-color-on-surface)",
++    "--interactive-icon-default": "var(--gm3-sys-color-on-surface-variant)",
++    "--interactive-icon-hover": "var(--gm3-sys-color-on-surface)",
++    "--interactive-muted": "var(--gm3-sys-color-outline)",
++    "--interactive-text-active": "var(--gm3-sys-color-on-surface)",
++    "--interactive-text-default": "var(--gm3-sys-color-on-surface-variant)",
++    "--interactive-text-hover": "var(--gm3-sys-color-on-surface)",
++    "--logo-primary": "var(--gm3-sys-color-primary)",
++    "--mention-background": "color-mix(in oklab, var(--gm3-sys-color-primary) 24%, transparent)",
++    "--mention-foreground": "var(--gm3-sys-color-primary)",
++    "--message-automod-background-default": "color-mix(in oklab, var(--gm3-sys-color-error) 5%, transparent)",
++    "--message-automod-background-hover": "color-mix(in oklab, var(--gm3-sys-color-error) 10%, transparent)",
++    "--message-background-hover": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 12%, transparent)",
++    "--message-highlight-background-default": "color-mix(in oklab, var(--gm3-sys-color-primary) 16%, transparent)",
++    "--message-highlight-background-hover": "color-mix(in oklab, var(--gm3-sys-color-primary) 20%, transparent)",
++    "--message-mentioned-background-default": "color-mix(in oklab, var(--gm3-sys-color-ext-warning) 8%, transparent)",
++    "--message-mentioned-background-hover": "color-mix(in oklab, var(--gm3-sys-color-ext-warning) 12%, transparent)",
++    "--mobile-background-scrim-opaque": "var(--gm3-sys-color-scrim)",
++    "--mobile-expression-picker-background-default": "var(--gm3-sys-color-surface-container-low)",
++    "--mobile-guildbar-icon-default": "var(--gm3-sys-color-on-surface-variant)",
++    "--mobile-searchbar-gradient-background": "var(--gm3-sys-color-surface-container-lowest)",
++    "--mobile-text-heading-primary": "var(--gm3-sys-color-on-surface)",
++    "--modal-background": "var(--gm3-sys-color-surface-container-high)",
++    "--modal-footer-background": "var(--gm3-sys-color-surface-container-high)",
++    "--navigator-header-tint": "var(--gm3-sys-color-surface-variant)",
++    "--nitro-tab-gradient-center": "var(--gm3-sys-color-ext-pink)",
++    "--nitro-tab-gradient-inner-ring": "color-mix(in oklab, var(--gm3-sys-color-ext-info) 25%, transparent)",
++    "--nitro-tab-gradient-outer-ring": "color-mix(in oklab, var(--gm3-sys-color-surface) 0%, transparent)",
++    "--notice-background-critical": "var(--gm3-sys-color-error-container)",
++    "--notice-background-info": "var(--gm3-sys-color-ext-info-container)",
++    "--notice-background-positive": "var(--gm3-sys-color-ext-positive-container)",
++    "--notice-background-warning": "var(--gm3-sys-color-ext-warning-container)",
++    "--notice-text-critical": "var(--gm3-sys-color-on-error-container)",
++    "--notice-text-info": "var(--gm3-sys-color-on-ext-info-container)",
++    "--notice-text-positive": "var(--gm3-sys-color-on-ext-positive-container)",
++    "--notice-text-warning": "var(--gm3-sys-color-on-ext-warning-container)",
++    "--overlay-backdrop-lightbox": "color-mix(in oklab, var(--gm3-sys-color-scrim) 92%, transparent)",
++    "--panel-bg": "var(--gm3-sys-color-surface-container-low)",
++    "--polls-normal-image-background": "var(--gm3-sys-color-surface)",
++    "--polls-victor-fill": "color-mix(in oklab, var(--gm3-sys-color-ext-positive) 20%, transparent)",
++    "--polls-voted-fill": "color-mix(in oklab, var(--gm3-sys-color-primary) 20%, transparent)",
++    "--premium-nitro-pink-text": "var(--gm3-sys-color-ext-pink)",
++    "--profile-gradient-note-background": "color-mix(in oklab, var(--gm3-sys-color-surface) 30%, transparent)",
++    "--profile-gradient-overlay": "color-mix(in oklab, var(--gm3-sys-color-surface) 60%, transparent)",
++    "--profile-gradient-overlay-synced-with-user-theme": "color-mix(in oklab, var(--gm3-sys-color-surface) 80%, transparent)",
++    "--profile-gradient-role-pill-background": "color-mix(in oklab, var(--gm3-sys-color-surface) 50%, transparent)",
++    "--profile-gradient-role-pill-border": "color-mix(in oklab, var(--gm3-sys-color-outline-variant) 20%, transparent)",
++    "--profile-gradient-section-box": "color-mix(in oklab, var(--gm3-sys-color-surface) 45%, transparent)",
++    "--progressbar-indicator-background": "var(--gm3-sys-color-primary)",
++    "--progressbar-track-background": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 24%, transparent)",
++    "--reaction-background-active": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 24%, transparent)",
++    "--reaction-background-default": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 12%, transparent)",
++    "--reaction-background-hover": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 16%, transparent)",
++    "--reaction-background-reacted-default": "color-mix(in oklab, var(--gm3-sys-color-primary) 24%, transparent)",
++    "--reaction-background-reacted-hover": "color-mix(in oklab, var(--gm3-sys-color-primary) 24%, transparent)",
++    "--reaction-border-active": "color-mix(in oklab, var(--gm3-sys-color-outline) 48%, transparent)",
++    "--reaction-border-default": "color-mix(in oklab, var(--gm3-sys-color-outline-variant) 28%, transparent)",
++    "--reaction-border-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 20%, transparent)",
++    "--reaction-border-reacted-default": "var(--gm3-sys-color-primary)",
++    "--reaction-text-active": "var(--gm3-sys-color-on-surface)",
++    "--reaction-text-default": "var(--gm3-sys-color-on-surface-variant)",
++    "--reaction-text-hover": "var(--gm3-sys-color-on-surface)",
++    "--reaction-text-reacted-default": "var(--gm3-sys-color-primary)",
++    "--scrollbar-auto-scrollbar-color-thumb": "var(--gm3-sys-color-outline-variant)",
++    "--scrollbar-auto-scrollbar-color-track": "var(--gm3-sys-color-surface-container-lowest)",
++    "--scrollbar-auto-thumb": "var(--gm3-sys-color-outline)",
++    "--scrollbar-auto-track": "color-mix(in oklab, var(--gm3-sys-color-surface) 0%, transparent)",
++    "--scrollbar-thin-thumb": "var(--gm3-sys-color-outline-variant)",
++    "--scrollbar-thin-track": "color-mix(in oklab, var(--gm3-sys-color-surface) 0%, transparent)",
++    "--slider-track-background": "var(--gm3-sys-color-surface-variant)",
++    "--spine-default": "var(--gm3-sys-color-outline-variant)",
++    "--spoiler-hidden-background": "var(--gm3-sys-color-outline)",
++    "--spoiler-hidden-background-hover": "var(--gm3-sys-color-outline-variant)",
++    "--spoiler-revealed-background": "var(--gm3-sys-color-surface-variant)",
++    "--standard-tab-gradient-center": "var(--gm3-sys-color-ext-info)",
++    "--standard-tab-gradient-inner-ring": "color-mix(in oklab, var(--gm3-sys-color-ext-info) 25%, transparent)",
++    "--standard-tab-gradient-outer-ring": "color-mix(in oklab, var(--gm3-sys-color-ext-info) 0%, transparent)",
++    "--status-danger": "var(--gm3-sys-color-error)",
++    "--status-online": "var(--gm3-sys-color-ext-positive)",
++    "--status-positive": "var(--gm3-sys-color-ext-positive)",
++    "--status-positive-background": "var(--gm3-sys-color-ext-positive-container)",
++    "--status-positive-text": "var(--gm3-sys-color-on-ext-positive-container)",
++    "--status-speaking": "var(--gm3-sys-color-ext-positive)",
++    "--status-warning": "var(--gm3-sys-color-ext-warning)",
++    "--status-warning-background": "var(--gm3-sys-color-ext-warning-container)",
++    "--status-warning-text": "var(--gm3-sys-color-on-ext-warning-container)",
++    "--steam-review-text-mixed": "var(--gm3-sys-color-ext-warning)",
++    "--steam-review-text-negative": "var(--gm3-sys-color-error)",
++    "--steam-review-text-positive": "var(--gm3-sys-color-ext-info)",
++    "--text-brand": "var(--gm3-sys-color-primary)",
++    "--text-code": "var(--gm3-sys-color-on-surface-variant)",
++    "--text-code-addition": "var(--gm3-sys-color-ext-positive)",
++    "--text-code-attribute": "var(--gm3-sys-color-ext-info)",
++    "--text-code-builtin": "var(--gm3-sys-color-ext-warning)",
++    "--text-code-bullet": "var(--gm3-sys-color-ext-info)",
++    "--text-code-comment": "var(--gm3-sys-color-outline)",
++    "--text-code-decorator": "var(--gm3-sys-color-ext-warning)",
++    "--text-code-deletion": "var(--gm3-sys-color-error)",
++    "--text-code-error": "var(--gm3-sys-color-error)",
++    "--text-code-escape": "var(--gm3-sys-color-ext-pink)",
++    "--text-code-keyword": "var(--gm3-sys-color-error)",
++    "--text-code-link": "var(--gm3-sys-color-ext-info)",
++    "--text-code-namespace": "var(--gm3-sys-color-ext-info)",
++    "--text-code-number": "var(--gm3-sys-color-ext-orange)",
++    "--text-code-operator": "var(--gm3-sys-color-error)",
++    "--text-code-property": "var(--gm3-sys-color-ext-cyan)",
++    "--text-code-regexp": "var(--gm3-sys-color-ext-positive)",
++    "--text-code-section": "var(--gm3-sys-color-error)",
++    "--text-code-string": "var(--gm3-sys-color-ext-positive)",
++    "--text-code-tag": "var(--gm3-sys-color-ext-pink)",
++    "--text-code-title": "var(--gm3-sys-color-primary)",
++    "--text-code-type": "var(--gm3-sys-color-ext-pink)",
++    "--text-code-variable": "var(--gm3-sys-color-on-surface-variant)",
++    "--text-default": "var(--gm3-sys-color-on-surface)",
++    "--text-feedback-critical": "var(--gm3-sys-color-error)",
++    "--text-feedback-info": "var(--gm3-sys-color-ext-info)",
++    "--text-feedback-positive": "var(--gm3-sys-color-ext-positive)",
++    "--text-feedback-warning": "var(--gm3-sys-color-ext-warning)",
++    "--text-invert": "var(--gm3-sys-color-inverse-on-surface)",
++    "--text-link": "var(--gm3-sys-color-ext-info)",
++    "--text-muted": "var(--gm3-sys-color-on-surface-variant)",
++    "--text-overlay-dark": "var(--gm3-sys-color-scrim)",
++    "--text-overlay-light": "var(--gm3-sys-color-surface)",
++    "--text-status-dnd": "var(--gm3-sys-color-error)",
++    "--text-status-idle": "var(--gm3-sys-color-ext-warning)",
++    "--text-status-offline": "var(--gm3-sys-color-outline)",
++    "--text-status-online": "var(--gm3-sys-color-ext-positive)",
++    "--text-strong": "var(--gm3-sys-color-on-surface)",
++    "--text-subtle": "var(--gm3-sys-color-on-surface-variant)",
++    "--text-voice-connected": "var(--gm3-sys-color-ext-positive)",
++    "--text-voice-disconnected": "var(--gm3-sys-color-error)",
++    "--text-voice-speaking": "var(--gm3-sys-color-ext-positive)",
++    "--textbox-markdown-syntax": "var(--gm3-sys-color-outline)",
++    "--thread-channel-spine": "var(--gm3-sys-color-outline-variant)",
++    "--user-profile-activity-toolbar-background": "var(--gm3-sys-color-surface-container)",
++    "--user-profile-background-hover": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 12%, transparent)",
++    "--user-profile-border": "color-mix(in oklab, var(--gm3-sys-color-outline-variant) 28%, transparent)",
++    "--user-profile-note-background-focus": "var(--gm3-sys-color-surface-container-highest)",
++    "--user-profile-overlay-background": "var(--gm3-sys-color-surface-container)",
++    "--user-profile-overlay-background-hover": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 12%, transparent)",
++    "--user-profile-toolbar-background": "var(--gm3-sys-color-surface-container)",
++    "--user-profile-toolbar-border": "color-mix(in oklab, var(--gm3-sys-color-outline-variant) 20%, transparent)",
++    "--button-danger-background-disabled": "var(--gm3-sys-color-error)",
++    "--button-outline-brand-background-hover": "var(--gm3-sys-color-primary-container)",
++    "--button-outline-brand-border-active": "var(--gm3-sys-color-primary)",
++    "--button-outline-primary-text": "var(--gm3-sys-color-on-surface)",
++    "--checkbox-background-active": "var(--gm3-sys-color-primary)",
++    "--checkbox-background-default": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 4%, transparent)",
++    "--checkbox-background-hover": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 4%, transparent)",
++    "--checkbox-background-selected-default": "var(--gm3-sys-color-primary)",
++    "--checkbox-background-selected-hover": "color-mix(in oklab, var(--gm3-sys-color-primary) 80%, black)",
++    "--checkbox-icon-active": "var(--gm3-sys-color-on-primary)",
++    "--control-connected-background-active": "var(--gm3-sys-color-ext-positive)",
++    "--control-connected-background-default": "var(--gm3-sys-color-ext-positive)",
++    "--control-connected-background-hover": "var(--gm3-sys-color-ext-positive)",
++    "--control-connected-icon-active": "var(--gm3-sys-color-surface)",
++    "--control-connected-icon-default": "var(--gm3-sys-color-surface)",
++    "--control-connected-icon-hover": "var(--gm3-sys-color-surface)",
++    "--control-connected-text-active": "var(--gm3-sys-color-surface)",
++    "--control-connected-text-default": "var(--gm3-sys-color-surface)",
++    "--control-connected-text-hover": "var(--gm3-sys-color-surface)",
++    "--control-critical-primary-background-active": "var(--gm3-sys-color-error)",
++    "--control-critical-primary-background-default": "var(--gm3-sys-color-error)",
++    "--control-critical-primary-background-hover": "var(--gm3-sys-color-error)",
++    "--control-critical-primary-icon-active": "var(--gm3-sys-color-on-error)",
++    "--control-critical-primary-icon-default": "var(--gm3-sys-color-on-error)",
++    "--control-critical-primary-icon-hover": "var(--gm3-sys-color-on-error)",
++    "--control-critical-primary-text-active": "var(--gm3-sys-color-on-error)",
++    "--control-critical-primary-text-default": "var(--gm3-sys-color-on-error)",
++    "--control-critical-primary-text-hover": "var(--gm3-sys-color-on-error)",
++    "--control-critical-secondary-background-active": "color-mix(in oklab, var(--gm3-sys-color-error-container) 24%, transparent)",
++    "--control-critical-secondary-background-default": "color-mix(in oklab, var(--gm3-sys-color-error-container) 12%, transparent)",
++    "--control-critical-secondary-background-hover": "color-mix(in oklab, var(--gm3-sys-color-error-container) 16%, transparent)",
++    "--control-expressive-background-active": "var(--gm3-sys-color-primary)",
++    "--control-expressive-background-default": "var(--gm3-sys-color-primary)",
++    "--control-expressive-background-hover": "var(--gm3-sys-color-primary)",
++    "--control-expressive-border-active": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-expressive-border-default": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-expressive-border-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-expressive-icon-active": "var(--gm3-sys-color-on-primary)",
++    "--control-expressive-icon-default": "var(--gm3-sys-color-on-primary)",
++    "--control-expressive-icon-hover": "var(--gm3-sys-color-on-primary)",
++    "--control-expressive-text-active": "var(--gm3-sys-color-on-primary)",
++    "--control-expressive-text-default": "var(--gm3-sys-color-on-primary)",
++    "--control-expressive-text-hover": "var(--gm3-sys-color-on-primary)",
++    "--control-icon-only-background-active": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 24%, transparent)",
++    "--control-icon-only-background-hover": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 16%, transparent)",
++    "--control-overlay-primary-background-active": "var(--gm3-sys-color-surface-container-highest)",
++    "--control-overlay-primary-background-default": "var(--gm3-sys-color-surface-container-high)",
++    "--control-overlay-primary-background-hover": "var(--gm3-sys-color-surface-container-highest)",
++    "--control-overlay-primary-border-active": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-overlay-primary-border-default": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-overlay-primary-border-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 8%, transparent)",
++    "--control-overlay-primary-icon-active": "var(--gm3-sys-color-on-surface)",
++    "--control-overlay-primary-icon-default": "var(--gm3-sys-color-on-surface)",
++    "--control-overlay-primary-icon-hover": "var(--gm3-sys-color-on-surface)",
++    "--control-overlay-primary-text-active": "var(--gm3-sys-color-on-surface)",
++    "--control-overlay-primary-text-default": "var(--gm3-sys-color-on-surface)",
++    "--control-overlay-primary-text-hover": "var(--gm3-sys-color-on-surface)",
++    "--control-overlay-secondary-background-active": "color-mix(in oklab, var(--gm3-sys-color-scrim) 48%, transparent)",
++    "--control-overlay-secondary-background-default": "color-mix(in oklab, var(--gm3-sys-color-scrim) 52%, transparent)",
++    "--control-overlay-secondary-background-hover": "color-mix(in oklab, var(--gm3-sys-color-scrim) 64%, transparent)",
++    "--control-overlay-secondary-icon-active": "var(--gm3-sys-color-surface)",
++    "--control-overlay-secondary-icon-default": "var(--gm3-sys-color-surface)",
++    "--control-overlay-secondary-icon-hover": "var(--gm3-sys-color-surface)",
++    "--control-primary-background-active": "var(--gm3-sys-color-primary)",
++    "--control-primary-background-default": "var(--gm3-sys-color-primary)",
++    "--control-primary-background-hover": "var(--gm3-sys-color-primary)",
++    "--control-primary-icon-active": "var(--gm3-sys-color-on-primary)",
++    "--control-primary-icon-default": "var(--gm3-sys-color-on-primary)",
++    "--control-primary-icon-hover": "var(--gm3-sys-color-on-primary)",
++    "--control-primary-text-active": "var(--gm3-sys-color-on-primary)",
++    "--control-primary-text-default": "var(--gm3-sys-color-on-primary)",
++    "--control-primary-text-hover": "var(--gm3-sys-color-on-primary)",
++    "--control-secondary-background-active": "color-mix(in oklab, var(--gm3-sys-color-secondary-container) 24%, transparent)",
++    "--control-secondary-background-default": "color-mix(in oklab, var(--gm3-sys-color-secondary-container) 12%, transparent)",
++    "--control-secondary-background-hover": "color-mix(in oklab, var(--gm3-sys-color-secondary-container) 16%, transparent)",
++    "--input-background-default": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 1.96%, transparent)",
++    "--input-background-error-default": "color-mix(in oklab, var(--gm3-sys-color-error) 3.92%, transparent)",
++    "--input-border-active": "var(--gm3-sys-color-primary)",
++    "--input-border-default": "var(--gm3-sys-color-outline)",
++    "--input-border-error-default": "var(--gm3-sys-color-error)",
++    "--input-border-hover": "var(--gm3-sys-color-on-surface-variant)",
++    "--input-border-readonly": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 3.92%, transparent)",
++    "--input-icon-default": "var(--gm3-sys-color-on-surface-variant)",
++    "--input-placeholder-text-default": "var(--gm3-sys-color-on-surface-variant)",
++    "--input-text-default": "var(--gm3-sys-color-on-surface)",
++    "--input-text-error-default": "var(--gm3-sys-color-error)",
++    "--radio-background-active": "var(--gm3-sys-color-primary)",
++    "--radio-background-default": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 3.92%, transparent)",
++    "--radio-background-hover": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 3.92%, transparent)",
++    "--radio-background-selected-default": "var(--gm3-sys-color-primary)",
++    "--radio-background-selected-hover": "color-mix(in oklab, var(--gm3-sys-color-primary) 80%, black)",
++    "--radio-border-active": "color-mix(in oklab, var(--gm3-sys-color-outline) 27.84%, transparent)",
++    "--radio-border-default": "var(--gm3-sys-color-outline)",
++    "--radio-border-hover": "var(--gm3-sys-color-outline-variant)",
++    "--radio-border-selected-default": "color-mix(in oklab, var(--gm3-sys-color-outline) 27.84%, transparent)",
++    "--radio-border-selected-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 27.84%, transparent)",
++    "--radio-foreground-active": "var(--gm3-sys-color-primary)",
++    "--radio-foreground-default": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 3.92%, transparent)",
++    "--radio-foreground-hover": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 3.92%, transparent)",
++    "--radio-thumb-background-active": "var(--gm3-sys-color-surface)",
++    "--switch-background-active": "var(--gm3-sys-color-primary-container)",
++    "--switch-background-default": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 1.96%, transparent)",
++    "--switch-background-hover": "color-mix(in oklab, var(--gm3-sys-color-on-surface) 1.96%, transparent)",
++    "--switch-background-selected-default": "var(--gm3-sys-color-primary)",
++    "--switch-background-selected-hover": "color-mix(in oklab, var(--gm3-sys-color-primary) 80%, black)",
++    "--switch-border-default": "color-mix(in oklab, var(--gm3-sys-color-outline) 16.07%, transparent)",
++    "--switch-border-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 43.92%, transparent)",
++    "--switch-border-selected-default": "color-mix(in oklab, var(--gm3-sys-color-outline) 27.84%, transparent)",
++    "--switch-border-selected-hover": "color-mix(in oklab, var(--gm3-sys-color-outline) 27.84%, transparent)",
++    "--switch-thumb-background-default": "var(--gm3-sys-color-outline)",
++    "--switch-thumb-background-selected-default": "var(--gm3-sys-color-surface)",
++    "--switch-thumb-icon-active": "var(--gm3-sys-color-primary)",
++    "--switch-thumb-icon-default": "var(--gm3-sys-color-surface)",
++    "--background-primary": "var(--gm3-sys-color-surface)",
++    "--background-secondary": "var(--gm3-sys-color-surface-container-low)",
++    "--background-tertiary": "var(--gm3-sys-color-surface-container-lowest)",
++    "--background-floating": "var(--gm3-sys-color-surface-container-high)",
++    "--text-normal": "var(--gm3-sys-color-on-surface)",
++    "--header-primary": "var(--gm3-sys-color-on-surface)",
++    "--header-secondary": "var(--gm3-sys-color-on-surface-variant)",
++    "--interactive-normal": "var(--gm3-sys-color-on-surface-variant)",
++    "--interactive-hover": "var(--gm3-sys-color-on-surface)",
++    "--interactive-active": "var(--gm3-sys-color-on-surface)",
++    "--control-border-connected-active": "var(--control-connected-border-active)",
++    "--control-border-connected-default": "var(--control-connected-border-default)",
++    "--control-border-connected-hover": "var(--control-connected-border-hover)",
++    "--control-border-critical-primary-active": "var(--control-critical-primary-border-active)",
++    "--control-border-critical-primary-default": "var(--control-critical-primary-border-default)",
++    "--control-border-critical-primary-hover": "var(--control-critical-primary-border-hover)",
++    "--control-border-critical-secondary-active": "var(--control-critical-secondary-border-active)",
++    "--control-border-critical-secondary-default": "var(--control-critical-secondary-border-default)",
++    "--control-border-critical-secondary-hover": "var(--control-critical-secondary-border-hover)",
++    "--control-icon-critical-secondary-active": "var(--control-critical-secondary-icon-active)",
++    "--control-icon-critical-secondary-default": "var(--control-critical-secondary-icon-default)",
++    "--control-icon-critical-secondary-hover": "var(--control-critical-secondary-icon-hover)",
++    "--control-text-critical-secondary-active": "var(--control-critical-secondary-text-active)",
++    "--control-text-critical-secondary-default": "var(--control-critical-secondary-text-default)",
++    "--control-text-critical-secondary-hover": "var(--control-critical-secondary-text-hover)",
++    "--control-border-icon-only-active": "var(--control-icon-only-border-active)",
++    "--control-border-icon-only-hover": "var(--control-icon-only-border-hover)",
++    "--control-icon-icon-only-active": "var(--control-icon-only-icon-active)",
++    "--control-icon-icon-only-default": "var(--control-icon-only-icon-default)",
++    "--control-icon-icon-only-hover": "var(--control-icon-only-icon-hover)",
++    "--control-border-overlay-secondary-active": "var(--control-overlay-secondary-border-active)",
++    "--control-border-overlay-secondary-default": "var(--control-overlay-secondary-border-default)",
++    "--control-border-overlay-secondary-hover": "var(--control-overlay-secondary-border-hover)",
++    "--control-border-primary-active": "var(--control-primary-border-active)",
++    "--control-border-primary-default": "var(--control-primary-border-default)",
++    "--control-border-primary-hover": "var(--control-primary-border-hover)",
++    "--control-border-secondary-active": "var(--control-secondary-border-active)",
++    "--control-border-secondary-default": "var(--control-secondary-border-default)",
++    "--control-border-secondary-hover": "var(--control-secondary-border-hover)",
++    "--control-icon-secondary-active": "var(--control-secondary-icon-active)",
++    "--control-icon-secondary-default": "var(--control-secondary-icon-default)",
++    "--control-icon-secondary-hover": "var(--control-secondary-icon-hover)",
++    "--control-text-secondary-active": "var(--control-secondary-text-active)",
++    "--control-text-secondary-default": "var(--control-secondary-text-default)",
++    "--control-text-secondary-hover": "var(--control-secondary-text-hover)",
++    "--control-background-connected-active": "var(--control-connected-background-active)",
++    "--control-background-connected-default": "var(--control-connected-background-default)",
++    "--control-background-connected-hover": "var(--control-connected-background-hover)",
++    "--control-icon-connected-active": "var(--control-connected-icon-active)",
++    "--control-icon-connected-default": "var(--control-connected-icon-default)",
++    "--control-icon-connected-hover": "var(--control-connected-icon-hover)",
++    "--control-text-connected-active": "var(--control-connected-text-active)",
++    "--control-text-connected-default": "var(--control-connected-text-default)",
++    "--control-text-connected-hover": "var(--control-connected-text-hover)",
++    "--control-background-critical-primary-active": "var(--control-critical-primary-background-active)",
++    "--control-background-critical-primary-default": "var(--control-critical-primary-background-default)",
++    "--control-background-critical-primary-hover": "var(--control-critical-primary-background-hover)",
++    "--control-icon-critical-primary-active": "var(--control-critical-primary-icon-active)",
++    "--control-icon-critical-primary-default": "var(--control-critical-primary-icon-default)",
++    "--control-icon-critical-primary-hover": "var(--control-critical-primary-icon-hover)",
++    "--control-text-critical-primary-active": "var(--control-critical-primary-text-active)",
++    "--control-text-critical-primary-default": "var(--control-critical-primary-text-default)",
++    "--control-text-critical-primary-hover": "var(--control-critical-primary-text-hover)",
++    "--control-background-critical-secondary-active": "var(--control-critical-secondary-background-active)",
++    "--control-background-critical-secondary-default": "var(--control-critical-secondary-background-default)",
++    "--control-background-critical-secondary-hover": "var(--control-critical-secondary-background-hover)",
++    "--control-background-expressive-active": "var(--control-expressive-background-active)",
++    "--control-background-expressive-default": "var(--control-expressive-background-default)",
++    "--control-background-expressive-hover": "var(--control-expressive-background-hover)",
++    "--control-border-expressive-active": "var(--control-expressive-border-active)",
++    "--control-border-expressive-default": "var(--control-expressive-border-default)",
++    "--control-border-expressive-hover": "var(--control-expressive-border-hover)",
++    "--control-icon-expressive-active": "var(--control-expressive-icon-active)",
++    "--control-icon-expressive-default": "var(--control-expressive-icon-default)",
++    "--control-icon-expressive-hover": "var(--control-expressive-icon-hover)",
++    "--control-text-expressive-active": "var(--control-expressive-text-active)",
++    "--control-text-expressive-default": "var(--control-expressive-text-default)",
++    "--control-text-expressive-hover": "var(--control-expressive-text-hover)",
++    "--control-background-icon-only-active": "var(--control-icon-only-background-active)",
++    "--control-background-icon-only-hover": "var(--control-icon-only-background-hover)",
++    "--control-background-overlay-primary-active": "var(--control-overlay-primary-background-active)",
++    "--control-background-overlay-primary-default": "var(--control-overlay-primary-background-default)",
++    "--control-background-overlay-primary-hover": "var(--control-overlay-primary-background-hover)",
++    "--control-border-overlay-primary-active": "var(--control-overlay-primary-border-active)",
++    "--control-border-overlay-primary-default": "var(--control-overlay-primary-border-default)",
++    "--control-border-overlay-primary-hover": "var(--control-overlay-primary-border-hover)",
++    "--control-icon-overlay-primary-active": "var(--control-overlay-primary-icon-active)",
++    "--control-icon-overlay-primary-default": "var(--control-overlay-primary-icon-default)",
++    "--control-icon-overlay-primary-hover": "var(--control-overlay-primary-icon-hover)",
++    "--control-text-overlay-primary-active": "var(--control-overlay-primary-text-active)",
++    "--control-text-overlay-primary-default": "var(--control-overlay-primary-text-default)",
++    "--control-text-overlay-primary-hover": "var(--control-overlay-primary-text-hover)",
++    "--control-background-overlay-secondary-active": "var(--control-overlay-secondary-background-active)",
++    "--control-background-overlay-secondary-default": "var(--control-overlay-secondary-background-default)",
++    "--control-background-overlay-secondary-hover": "var(--control-overlay-secondary-background-hover)",
++    "--control-icon-overlay-secondary-active": "var(--control-overlay-secondary-icon-active)",
++    "--control-icon-overlay-secondary-default": "var(--control-overlay-secondary-icon-default)",
++    "--control-icon-overlay-secondary-hover": "var(--control-overlay-secondary-icon-hover)",
++    "--control-background-primary-active": "var(--control-primary-background-active)",
++    "--control-background-primary-default": "var(--control-primary-background-default)",
++    "--control-background-primary-hover": "var(--control-primary-background-hover)",
++    "--control-icon-primary-active": "var(--control-primary-icon-active)",
++    "--control-icon-primary-default": "var(--control-primary-icon-default)",
++    "--control-icon-primary-hover": "var(--control-primary-icon-hover)",
++    "--control-text-primary-active": "var(--control-primary-text-active)",
++    "--control-text-primary-default": "var(--control-primary-text-default)",
++    "--control-text-primary-hover": "var(--control-primary-text-hover)",
++    "--control-background-secondary-active": "var(--control-secondary-background-active)",
++    "--control-background-secondary-default": "var(--control-secondary-background-default)",
++    "--control-background-secondary-hover": "var(--control-secondary-background-hover)",
++    "--background-base-high": "var(--gm3-sys-color-surface-container)",
++    "--background-base-higher": "var(--gm3-sys-color-surface-container-high)",
++    "--background-base-highest": "var(--gm3-sys-color-surface-container-highest)"
++};

@@ -1,0 +1,5 @@
+/build/
+/.work/
+*.jks
+*.keystore
+*.p12

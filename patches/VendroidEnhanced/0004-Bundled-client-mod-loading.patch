@@ -1,0 +1,382 @@
+From ff6c6c278a0c7e1e3e7219e3afb79ee6ecf7eb5f Mon Sep 17 00:00:00 2001
+From: Terra <terra@localhost>
+Date: Fri, 4 Dec 2026 23:46:11 -0500
+Subject: [PATCH] Load patched client mods locally at document start
+
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 27d759e..f345942 100755
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -3,6 +3,8 @@ plugins {
+     id 'org.jetbrains.kotlin.android'
+ }
+ 
++def clientModAssets = providers.gradleProperty("vendroidBundlesDir")
++
+ android {
+     namespace 'com.nin0dev.vendroid'
+     compileSdk 37
+@@ -29,6 +31,10 @@ android {
+     buildFeatures {
+         buildConfig true
+     }
++
++    if (clientModAssets.isPresent()) {
++        sourceSets.main.assets.srcDir(file(clientModAssets.get()))
++    }
+ }
+ 
+ dependencies {
+diff --git a/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt b/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
+index 9b77279..11a83fd 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
+@@ -39,6 +39,11 @@ import java.io.IOException
+ import java.time.LocalDate
+ import androidx.core.content.edit
+ import androidx.core.net.toUri
++import androidx.webkit.WebViewCompat
++import androidx.webkit.WebViewFeature
++import com.nin0dev.vendroid.webview.BundledClientMod
++import com.nin0dev.vendroid.webview.HttpClient
++import org.json.JSONObject
+ 
+ 
+ class MainActivity : Activity() {
+@@ -47,6 +52,8 @@ class MainActivity : Activity() {
+     private lateinit var discordLayout: DiscordLayout
+     private var stoppedAt: Long? = null
+     private val refreshDiscordLayout = Runnable { updateDiscordLayout() }
++    private var awaitDiscordReady = false
++    private val revealContent = Runnable { onDiscordReady() }
+ 
+     @JvmField
+     var filePathCallback: ValueCallback<Array<Uri>>? = null
+@@ -182,7 +189,8 @@ class MainActivity : Activity() {
+         wv = findViewById(R.id.webview)!!
+         WebViewEdgeToEdge.install(this, wv!!)
+         setupQuickCss()
+-        wv!!.setWebViewClient(VWebviewClient(::showDiscordContent))
++        val webViewClient = VWebviewClient(::onDocumentLoaded, ::showDiscordContent)
++        wv!!.webViewClient = webViewClient
+         wv!!.setWebChromeClient(VChromeClient(this))
+         discordLayout = DiscordLayout(this, wv!!)
+         window.decorView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+@@ -195,18 +203,28 @@ class MainActivity : Activity() {
+ 
+         if (!sPrefs.getBoolean("safeMode", false)) {
+             wv?.addJavascriptInterface(VencordNative(this, wv!!), "VencordMobileNative")
+-            // Fetching Vencord hits the network / disk, so do it off the main thread and only
+-            // load Discord once the runtime is available for injection in onPageStarted
+             Thread {
+-                val fetched = try {
+-                    fetchVencord(this)
+-                    true
++                val bundled = BundledClientMod.load(this)
++                val script = try {
++                    val client = bundled?.script ?: run {
++                        fetchVencord(this)
++                        HttpClient.VencordRuntime
++                    }
++                    client?.let { buildClientScript(it, bundled?.stylesheet) }
+                 } catch (_: IOException) {
+-                    false
++                    null
+                 }
+                 runOnUiThread {
++                    val view = wv ?: return@runOnUiThread
+                     if (isDestroyed || isFinishing) return@runOnUiThread
+-                    if (!fetched) Toast.makeText(this, "Couldn't download Vencord, loading Discord without it", Toast.LENGTH_LONG).show()
++                    if (script == null) {
++                        Toast.makeText(this, "Couldn't load the client mod, continuing without it", Toast.LENGTH_LONG).show()
++                    } else if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
++                        WebViewCompat.addDocumentStartJavaScript(view, script, Constants.DISCORD_ORIGINS)
++                        awaitDiscordReady = bundled != null
++                    } else {
++                        webViewClient.fallbackClientScript = script
++                    }
+                     loadDiscord(savedInstanceState)
+                 }
+             }.start()
+@@ -224,12 +242,42 @@ class MainActivity : Activity() {
+         checkUpdates()
+     }
+ 
++    private fun buildClientScript(client: String, stylesheet: String?): String {
++        val mobile = resources.openRawResource(R.raw.vencord_mobile).bufferedReader().use { it.readText() }
++        return buildString {
++            appendLine("if (window.top === window) {")
++            appendLine(client)
++            if (stylesheet != null) {
++                appendLine(";window.VendroidBundledStyles = ${JSONObject.quote(stylesheet)};")
++            }
++            appendLine(mobile)
++            appendLine("}")
++        }
++    }
++
++    private fun onDocumentLoaded(view: WebView, url: String) {
++        val path = url.toUri().path
++        if (awaitDiscordReady && path !in setOf("/login", "/register")) {
++            view.removeCallbacks(revealContent)
++            view.postDelayed(revealContent, 8_000)
++        } else {
++            showDiscordContent(view)
++        }
++    }
++
++    internal fun onDiscordReady() {
++        wv?.let(::showDiscordContent)
++    }
++
+     private fun showDiscordContent(view: WebView) {
++        view.removeCallbacks(revealContent)
++        val skeleton = findViewById<LinearLayout>(R.id.loading_screen)
++        if (skeleton.visibility != VISIBLE) return
+         if (findViewById<LinearLayout>(R.id.quickcss).visibility == VISIBLE) return
+         view.visibility = VISIBLE
+         view.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+             override fun onComplete(requestId: Long) {
+-                findViewById<LinearLayout>(R.id.loading_screen).visibility = GONE
++                skeleton.visibility = GONE
+                 view.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+             }
+         })
+@@ -302,6 +350,7 @@ class MainActivity : Activity() {
+     override fun onDestroy() {
+         window.decorView.removeCallbacks(refreshDiscordLayout)
+         wv?.let {
++            it.removeCallbacks(revealContent)
+             (it.parent as? android.view.ViewGroup)?.removeView(it)
+             it.destroy()
+         }
+diff --git a/app/src/main/java/com/nin0dev/vendroid/webview/BundledClientMod.kt b/app/src/main/java/com/nin0dev/vendroid/webview/BundledClientMod.kt
+new file mode 100644
+index 0000000..ff790e6
+--- /dev/null
++++ b/app/src/main/java/com/nin0dev/vendroid/webview/BundledClientMod.kt
+@@ -0,0 +1,37 @@
++package com.nin0dev.vendroid.webview
++
++import android.content.Context
++import com.nin0dev.vendroid.utils.Constants
++import java.io.IOException
++
++internal data class BundledClientMod(val script: String, val stylesheet: String) {
++    companion object {
++        fun load(context: Context): BundledClientMod? {
++            val directory = directory(context) ?: return null
++            return try {
++                BundledClientMod(
++                    context.assets.open("$directory/browser.js").bufferedReader().use { it.readText() },
++                    context.assets.open("$directory/browser.css").bufferedReader().use { it.readText() }
++                )
++            } catch (_: IOException) {
++                null
++            }
++        }
++
++        fun isInstalled(context: Context): Boolean {
++            val directory = directory(context) ?: return false
++            val files = context.assets.list(directory)?.toSet().orEmpty()
++            return "browser.js" in files && "browser.css" in files
++        }
++
++        private fun directory(context: Context): String? {
++            val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
++            val source = settings.getString("vencordLocation", null)
++            if (source != null && source != Constants.JS_BUNDLE_URL && source != Constants.EQUICORD_BUNDLE_URL) {
++                return null
++            }
++            val mod = if (settings.getString("clientMod", "vencord") == "equicord") "equicord" else "vencord"
++            return "vendroid-bundles/$mod"
++        }
++    }
++}
+diff --git a/app/src/main/java/com/nin0dev/vendroid/webview/HttpClient.kt b/app/src/main/java/com/nin0dev/vendroid/webview/HttpClient.kt
+index 7329991..233998f 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/webview/HttpClient.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/webview/HttpClient.kt
+@@ -4,7 +4,6 @@ import android.app.Activity
+ import android.content.Context
+ import android.widget.Toast
+ import com.nin0dev.vendroid.BuildConfig
+-import com.nin0dev.vendroid.R
+ import com.nin0dev.vendroid.utils.Constants
+ import java.io.ByteArrayOutputStream
+ import java.io.File
+@@ -19,9 +18,6 @@ object HttpClient {
+     @Volatile
+     @JvmField
+     var VencordRuntime: String? = null
+-    @Volatile
+-    @JvmField
+-    var VencordMobileRuntime: String? = null
+     @JvmStatic
+     @Synchronized // a recreated activity can start a second fetch while the first is still writing vencord.js
+     @Throws(IOException::class)
+@@ -30,8 +26,6 @@ object HttpClient {
+         val e = sPrefs.edit()
+         val bundleURLToUse = if(sPrefs.getString("clientMod", "vencord") == "equicord") Constants.EQUICORD_BUNDLE_URL else Constants.JS_BUNDLE_URL
+         val vendroidFile = File(activity.filesDir, "vencord.js")
+-        val res = activity.resources
+-        res.openRawResource(R.raw.vencord_mobile).use { `is` -> VencordMobileRuntime = readAsText(`is`) }
+         if (VencordRuntime != null) return
+         if (sPrefs.getInt("lastMajorUpdateThatUserHasUpdatedVencord", 0) < BuildConfig.VERSION_CODE) {
+             // may be called from a background thread, so toasts need to go through the UI thread
+diff --git a/app/src/main/java/com/nin0dev/vendroid/webview/VWebviewClient.kt b/app/src/main/java/com/nin0dev/vendroid/webview/VWebviewClient.kt
+index 425a009..adcd201 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/webview/VWebviewClient.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/webview/VWebviewClient.kt
+@@ -16,7 +16,12 @@ import java.lang.Exception
+ import java.net.HttpURLConnection
+ import java.net.URL
+ 
+-class VWebviewClient(private val onContentReady: (WebView) -> Unit) : WebViewClient() {
++class VWebviewClient(
++    private val onDocumentLoaded: (WebView, String) -> Unit,
++    private val onMainFrameError: (WebView) -> Unit
++) : WebViewClient() {
++    var fallbackClientScript: String? = null
++
+     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+         val url = request.url
+         if (Constants.isDiscordUrl(url) || "about:blank" == url.toString()) {
+@@ -30,8 +35,9 @@ class VWebviewClient(private val onContentReady: (WebView) -> Unit) : WebViewCli
+ 
+     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+         try {
+-            HttpClient.VencordRuntime?.let { view.evaluateJavascript(it, null) }
+-            HttpClient.VencordMobileRuntime?.let { view.evaluateJavascript(it, null) }
++            if (Constants.isDiscordUrl(android.net.Uri.parse(url))) {
++                fallbackClientScript?.let { view.evaluateJavascript(it, null) }
++            }
+         }
+         catch (e: Exception) {
+             Toast.makeText(view.context, "Couldn't load Vencord, try restarting the app.", Toast.LENGTH_LONG).show()
+@@ -39,12 +45,12 @@ class VWebviewClient(private val onContentReady: (WebView) -> Unit) : WebViewCli
+     }
+ 
+     override fun onPageFinished(view: WebView, url: String) {
+-        onContentReady(view)
++        onDocumentLoaded(view, url)
+         super.onPageFinished(view, url)
+     }
+ 
+     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+-        if (request.isForMainFrame) onContentReady(view)
++        if (request.isForMainFrame) onMainFrameError(view)
+     }
+ 
+     @RequiresApi(Build.VERSION_CODES.N)
+diff --git a/app/src/main/java/com/nin0dev/vendroid/webview/VencordNative.kt b/app/src/main/java/com/nin0dev/vendroid/webview/VencordNative.kt
+index 79434ec..7c469eb 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/webview/VencordNative.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/webview/VencordNative.kt
+@@ -31,6 +31,10 @@ class VencordNative(private val activity: MainActivity, private val wv: WebView)
+ 
+     @JavascriptInterface
+     fun updateVencord() {
++        if (BundledClientMod.isInstalled(activity)) {
++            activity.showDiscordToast("This client mod is bundled with the APK.", "SUCCESS")
++            return
++        }
+         val sPrefs = activity.getSharedPreferences("settings", Context.MODE_PRIVATE)
+         val vendroidFile = File(activity.filesDir, "vencord.js")
+         val conn = HttpClient.fetch(
+@@ -45,6 +49,11 @@ class VencordNative(private val activity: MainActivity, private val wv: WebView)
+         activity.showDiscordToast("Updated Vencord, restart to apply changes!", "SUCCESS")
+     }
+ 
++    @JavascriptInterface
++    fun onDiscordReady() {
++        activity.runOnUiThread { activity.onDiscordReady() }
++    }
++
+     @JavascriptInterface
+     fun updateVendroid() {
+         activity.checkUpdates(ignoreSetting = true)
+@@ -54,7 +63,12 @@ class VencordNative(private val activity: MainActivity, private val wv: WebView)
+     fun getString(id: String, defaultValue: String): String {
+         val sPrefs = activity.getSharedPreferences("settings", Context.MODE_PRIVATE)
+         return try {
+-            sPrefs.getString(id, defaultValue)!!;
++            val fallback = if (id == DiscordLayout.PREFERENCE && sPrefs.getBoolean("desktopMode", false)) {
++                "desktop"
++            } else {
++                defaultValue
++            }
++            sPrefs.getString(id, fallback) ?: fallback
+         } catch (e: Exception) {
+             "None";
+         }
+diff --git a/app/src/main/res/raw/vencord_mobile.js b/app/src/main/res/raw/vencord_mobile.js
+index c36d3d5..70ccb69 100755
+--- a/app/src/main/res/raw/vencord_mobile.js
++++ b/app/src/main/res/raw/vencord_mobile.js
+@@ -15,8 +15,9 @@
+     window.VencordMobile = {
+         // returns true if an action was taken, false if the java side should handle the back press
+         onBackPress() {
++            if (!Common.FluxDispatcher) return false;
+             // false means modal closed (no further action rewuired?)
+-            if (ModalEscapeHandler.action() === false) return true;
++            if (ModalEscapeHandler.action?.() === false) return true;
+ 
+             // try to close quick css window if open
+             const quickCssWin = window.__VENCORD_MONACO_WIN__?.deref();
+@@ -26,7 +27,7 @@
+                 return true;
+             }
+ 
+-            if (!isSidebarOpen) {
++            if (!isSidebarOpen && !window.VencordMobileNative?.getBool("desktopMode", false)) {
+                 Common.FluxDispatcher.dispatch({ type: "MOBILE_WEB_SIDEBAR_OPEN" });
+                 return true;
+             }
+@@ -36,19 +37,30 @@
+     };
+ 
+ 
+-    document.addEventListener("DOMContentLoaded", () => {
+-            document.documentElement.appendChild(
+-                Object.assign(document.createElement("link"), {
+-                rel: "stylesheet",
+-                type: "text/css",
+-                href: Vencord.Api.isEquicord ? "https://vde-builds.nin0.dev/equicord/browser.css" : "https://vde-builds.nin0.dev/vencord/browser.css"
+-            }));
+-            document.documentElement.appendChild(
+-                Object.assign(document.createElement("link"), {
+-                rel: "stylesheet",
+-                type: "text/css",
+-                href: "https://git.nin0.dev/VendroidEnhanced/random-files/raw/branch/main/moreFixes.css"
+-            }));
+-    }, { once: true });
++    function installStyles() {
++        if (window.VendroidBundledStyles) {
++            const style = document.createElement("style");
++            style.textContent = window.VendroidBundledStyles;
++            document.head.appendChild(style);
++            delete window.VendroidBundledStyles;
++        } else {
++            const mod = Vencord.Api.isEquicord ? "equicord" : "vencord";
++            installStylesheet(`https://vde-builds.nin0.dev/${mod}/browser.css`);
++        }
++        installStylesheet("https://git.nin0.dev/VendroidEnhanced/random-files/raw/branch/main/moreFixes.css");
++    }
++
++    function installStylesheet(href) {
++        const link = document.createElement("link");
++        link.rel = "stylesheet";
++        link.href = href;
++        document.head.appendChild(link);
++    }
++
++    if (document.readyState === "loading") {
++        document.addEventListener("DOMContentLoaded", installStyles, { once: true });
++    } else {
++        installStyles();
++    }
+ 
+ })();

@@ -1,0 +1,59 @@
+name: Deploy APK on GitHub
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: read
+    outputs:
+      apk: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.apk }}
+          path: build
+      - name: Sign and verify release APK
+        env:
+          TURRIM_KEYSTORE_BASE64: ${{ secrets.TURRIM_KEYSTORE_BASE64 }}
+          TURRIM_KEY_ALIAS: ${{ secrets.TURRIM_KEY_ALIAS }}
+          TURRIM_STORE_PASSWORD: ${{ secrets.TURRIM_STORE_PASSWORD }}
+          TURRIM_KEY_PASSWORD: ${{ secrets.TURRIM_KEY_PASSWORD }}
+        run: just sign
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-apk-${{ github.run_attempt }}
+          path: build/turrim-release.apk
+          if-no-files-found: error
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.apk }}
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" turrim-release.apk --verify-tag --repo "$GITHUB_REPOSITORY"

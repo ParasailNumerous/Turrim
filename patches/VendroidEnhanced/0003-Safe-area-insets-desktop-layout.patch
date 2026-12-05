@@ -1,0 +1,699 @@
+From 99d4ca49f04b63dd8963431a95d5d1ae0ffd8b54 Mon Sep 17 00:00:00 2001
+From: Terra <terra@localhost>
+Date: Fri, 4 Dec 2026 23:46:11 -0500
+Subject: [PATCH] Adapt Android windows and Discord to safe system insets
+
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 7a2edf6..27d759e 100755
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -37,6 +37,7 @@ dependencies {
+     implementation 'com.google.android.material:material:1.12.0'
+     implementation 'androidx.appcompat:appcompat:1.7.0'
+     implementation 'androidx.activity:activity-ktx:1.9.3'
++    implementation 'androidx.webkit:webkit:1.13.0'
+     implementation 'com.google.code.gson:gson:2.12.1'
+     implementation 'com.android.volley:volley:1.2.1'
+     implementation 'androidx.constraintlayout:constraintlayout:2.2.0'
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 4bb0ea7..b9f6ce1 100755
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -22,7 +22,8 @@
+             android:configChanges="orientation|keyboardHidden|screenSize|layoutDirection"
+             android:exported="true"
+             android:launchMode="singleTask"
+-            android:theme="@style/AppTheme">
++            android:theme="@style/AppTheme"
++            android:windowSoftInputMode="adjustResize">
+             <intent-filter>
+                 <action android:name="android.intent.action.VIEW" />
+ 
+diff --git a/app/src/main/java/com/nin0dev/vendroid/EdgeToEdge.kt b/app/src/main/java/com/nin0dev/vendroid/EdgeToEdge.kt
+new file mode 100644
+index 0000000..47afbe3
+--- /dev/null
++++ b/app/src/main/java/com/nin0dev/vendroid/EdgeToEdge.kt
+@@ -0,0 +1,12 @@
++package com.nin0dev.vendroid
++
++import android.app.Activity
++import android.view.WindowInsets
++import androidx.core.view.WindowCompat
++
++internal val safeDrawingInsets = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
++
++internal fun Activity.enableVendroidEdgeToEdge() {
++    WindowCompat.setDecorFitsSystemWindows(window, false)
++    window.isNavigationBarContrastEnforced = false
++}
+diff --git a/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt b/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
+index f2c5b35..9b77279 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/MainActivity.kt
+@@ -4,17 +4,17 @@ import android.annotation.SuppressLint
+ import android.app.Activity
+ import android.content.Context
+ import android.content.Intent
+-import android.graphics.Color
++import android.content.res.Configuration
+ import android.net.Uri
+ import android.os.Build
+ import android.os.Bundle
+-import android.view.KeyEvent
++import android.os.SystemClock
+ import android.view.View.GONE
+ import android.view.View.VISIBLE
+-import android.view.WindowManager
+ import android.webkit.ValueCallback
+ import android.webkit.WebView
+ import android.webkit.WebChromeClient
++import android.window.OnBackInvokedDispatcher
+ import android.widget.Button
+ import android.widget.LinearLayout
+ import android.widget.Toast
+@@ -26,12 +26,15 @@ import com.google.android.material.color.DynamicColors
+ import com.google.android.material.dialog.MaterialAlertDialogBuilder
+ import com.google.android.material.textfield.TextInputEditText
+ import com.google.gson.Gson
++import com.nin0dev.vendroid.utils.Constants
+ import com.nin0dev.vendroid.utils.Logger.e
+ import com.nin0dev.vendroid.utils.UpdateData
++import com.nin0dev.vendroid.webview.DiscordLayout
+ import com.nin0dev.vendroid.webview.HttpClient.fetchVencord
+ import com.nin0dev.vendroid.webview.VChromeClient
+ import com.nin0dev.vendroid.webview.VWebviewClient
+ import com.nin0dev.vendroid.webview.VencordNative
++import com.nin0dev.vendroid.webview.WebViewEdgeToEdge
+ import java.io.IOException
+ import java.time.LocalDate
+ import androidx.core.content.edit
+@@ -41,6 +44,9 @@ import androidx.core.net.toUri
+ class MainActivity : Activity() {
+     private var wvInitialized = false
+     private var wv: WebView? = null
++    private lateinit var discordLayout: DiscordLayout
++    private var stoppedAt: Long? = null
++    private val refreshDiscordLayout = Runnable { updateDiscordLayout() }
+ 
+     @JvmField
+     var filePathCallback: ValueCallback<Array<Uri>>? = null
+@@ -159,10 +165,7 @@ class MainActivity : Activity() {
+         super.onCreate(savedInstanceState)
+         DynamicColors.applyToActivityIfAvailable(this)
+         migrateSettings()
+-        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
+-        window.statusBarColor = Color.TRANSPARENT
+-        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+-        window.navigationBarColor = Color.TRANSPARENT
++        enableVendroidEdgeToEdge()
+ 
+         val sPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+         val editor = sPrefs.edit()
+@@ -177,12 +180,13 @@ class MainActivity : Activity() {
+         setContentView(R.layout.activity_main)
+ 
+         wv = findViewById(R.id.webview)!!
++        WebViewEdgeToEdge.install(this, wv!!)
+         setupQuickCss()
+         wv!!.setWebViewClient(VWebviewClient(::showDiscordContent))
+         wv!!.setWebChromeClient(VChromeClient(this))
+-        if (sPrefs.getBoolean("desktopMode", false)) {
+-            wv!!.settings.userAgentString =
+-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
++        discordLayout = DiscordLayout(this, wv!!)
++        window.decorView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
++            scheduleLayoutCheck()
+         }
+         val s = wv?.getSettings()!!
+         s.javaScriptEnabled = true
+@@ -203,7 +207,7 @@ class MainActivity : Activity() {
+                 runOnUiThread {
+                     if (isDestroyed || isFinishing) return@runOnUiThread
+                     if (!fetched) Toast.makeText(this, "Couldn't download Vencord, loading Discord without it", Toast.LENGTH_LONG).show()
+-                    loadDiscord()
++                    loadDiscord(savedInstanceState)
+                 }
+             }.start()
+         } else {
+@@ -211,9 +215,12 @@ class MainActivity : Activity() {
+                 .show()
+             editor.putBoolean("safeMode", false)
+             editor.apply()
+-            loadDiscord()
++            wv!!.post { loadDiscord(savedInstanceState) }
+         }
+ 
++        onBackInvokedDispatcher.registerOnBackInvokedCallback(
++            OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::handleBack
++        )
+         checkUpdates()
+     }
+ 
+@@ -228,30 +235,78 @@ class MainActivity : Activity() {
+         })
+     }
+ 
+-    private fun loadDiscord() {
+-        val sPrefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+-        val intent = intent
+-        if (intent.action == Intent.ACTION_VIEW) {
+-            val data = intent.data
+-            if (data != null) handleUrl(intent.data)
+-        } else {
+-            wv!!.loadUrl(
+-                mapOf(
+-                    "stable" to "https://discord.com/app",
+-                    "ptb" to "https://discord.com/app",
+-                    "oneko" to "https://discord.com/app"
+-                )[sPrefs.getString("discordBranch", "stable")]!!
+-            )
+-        }
++    private fun loadDiscord(savedInstanceState: Bundle?) {
++        val view = wv ?: return
++        val restoredUrl = savedInstanceState?.getString(DISCORD_URL)?.toUri()?.discordUrl()
++        val intentUrl = if (intent.action == Intent.ACTION_VIEW) intent.data?.discordUrl() else null
++        discordLayout.update()
++        view.loadUrl(restoredUrl ?: intentUrl ?: "https://discord.com/app")
+         wvInitialized = true
+     }
+ 
+-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+-        if (keyCode == KeyEvent.KEYCODE_BACK && wv != null) {
+-            runOnUiThread { wv!!.evaluateJavascript("VencordMobile.onBackPress()") { r: String -> if ("false" == r) onBackPressed() } }
+-            return true
++    private fun handleBack() {
++        val view = wv ?: return
++        view.evaluateJavascript("window.VencordMobile?.onBackPress() === true") { handled ->
++            if (handled != "true") {
++                if (view.canGoBack()) view.goBack()
++                else if (!moveTaskToBack(false)) finish()
++            }
++        }
++    }
++
++    internal fun isDiscordDesktop(): Boolean = discordLayout.isDesktop
++
++    internal fun updateDiscordLayout() {
++        val view = wv ?: return
++        val url = view.url?.toUri()?.discordUrl()
++        if (discordLayout.update() && wvInitialized) {
++            view.loadUrl(url ?: "https://discord.com/app")
+         }
+-        return super.onKeyDown(keyCode, event)
++    }
++
++    private fun scheduleLayoutCheck() {
++        window.decorView.removeCallbacks(refreshDiscordLayout)
++        window.decorView.postDelayed(refreshDiscordLayout, 250)
++    }
++
++    override fun onConfigurationChanged(newConfig: Configuration) {
++        super.onConfigurationChanged(newConfig)
++        scheduleLayoutCheck()
++    }
++
++    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
++        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
++        scheduleLayoutCheck()
++    }
++
++    override fun onResume() {
++        super.onResume()
++        scheduleLayoutCheck()
++        stoppedAt?.let {
++            android.util.Log.d("VendroidResume", "Resumed after ${SystemClock.elapsedRealtime() - it} ms")
++            wv?.evaluateJavascript("window.dispatchEvent(new Event('vendroid:foreground'))", null)
++        }
++        stoppedAt = null
++    }
++
++    override fun onStop() {
++        stoppedAt = SystemClock.elapsedRealtime()
++        super.onStop()
++    }
++
++    override fun onSaveInstanceState(outState: Bundle) {
++        super.onSaveInstanceState(outState)
++        outState.putString(DISCORD_URL, wv?.url?.toUri()?.discordUrl())
++    }
++
++    override fun onDestroy() {
++        window.decorView.removeCallbacks(refreshDiscordLayout)
++        wv?.let {
++            (it.parent as? android.view.ViewGroup)?.removeView(it)
++            it.destroy()
++        }
++        wv = null
++        super.onDestroy()
+     }
+ 
+     override fun onActivityResult(requestCode: Int, resultCode: Int, intent: Intent?) {
+@@ -268,26 +323,15 @@ class MainActivity : Activity() {
+         }
+     }
+ 
+-    private fun handleUrl(url: Uri?) {
+-        if (url != null) {
+-            if (url.authority != "discord.com" || url.authority != "ptb.discord.com" || url.authority != "canary.discord.com") return
+-            if (!wvInitialized) {
+-                wv!!.loadUrl(url.toString())
+-            } else {
+-                wv!!.evaluateJavascript(
+-                    "Vencord.Webpack.Common.NavigationRouter.transitionTo(\"" + url.path + "\")",
+-                    null
+-                )
+-            }
+-        }
+-    }
+-
+     override fun onNewIntent(intent: Intent) {
+         super.onNewIntent(intent)
+-        val data = intent.data
+-        data?.let { handleUrl(it) }
++        val url = intent.data?.discordUrl() ?: return
++        setIntent(intent)
++        if (wvInitialized) wv?.loadUrl(url)
+     }
+ 
++    private fun Uri.discordUrl(): String? = takeIf(Constants::isDiscordUrl)?.toString()
++
+     fun showDiscordToast(message: String, type: String) {
+         wv?.post(Runnable {
+             wv?.evaluateJavascript(
+@@ -299,5 +343,6 @@ class MainActivity : Activity() {
+ 
+     companion object {
+         const val FILECHOOSER_RESULTCODE = 8485
++        private const val DISCORD_URL = "discordUrl"
+     }
+ }
+diff --git a/app/src/main/java/com/nin0dev/vendroid/RecoveryActivity.kt b/app/src/main/java/com/nin0dev/vendroid/RecoveryActivity.kt
+index eb39019..2750a85 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/RecoveryActivity.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/RecoveryActivity.kt
+@@ -2,9 +2,8 @@ package com.nin0dev.vendroid
+ 
+ import android.content.Context
+ import android.content.Intent
+-import android.graphics.Color
+ import android.os.Bundle
+-import android.view.WindowManager
++import android.view.View
+ import androidx.appcompat.app.AppCompatActivity
+ import com.google.android.material.card.MaterialCardView
+ 
+@@ -12,12 +11,13 @@ class RecoveryActivity : AppCompatActivity() {
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+ 
+-        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
+-        window.statusBarColor = Color.TRANSPARENT
+-        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+-        window.navigationBarColor = Color.TRANSPARENT
+-
++        enableVendroidEdgeToEdge()
+         setContentView(R.layout.activity_recovery)
++        findViewById<View>(R.id.main_layout).setOnApplyWindowInsetsListener { view, insets ->
++            val safe = insets.getInsets(safeDrawingInsets)
++            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
++            insets
++        }
+ 
+         findViewById<MaterialCardView>(R.id.start_normally).setOnClickListener {
+             finish()
+@@ -44,4 +44,4 @@ class RecoveryActivity : AppCompatActivity() {
+     override fun onNewIntent(intent: Intent) {
+         super.onNewIntent(intent)
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/app/src/main/java/com/nin0dev/vendroid/utils/Constants.kt b/app/src/main/java/com/nin0dev/vendroid/utils/Constants.kt
+index 726bd16..88aaf10 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/utils/Constants.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/utils/Constants.kt
+@@ -1,6 +1,11 @@
+ package com.nin0dev.vendroid.utils
+ 
++import android.net.Uri
++
+ object Constants {
++    val DISCORD_ORIGINS = setOf("https://discord.com", "https://ptb.discord.com", "https://canary.discord.com")
++    fun isDiscordUrl(url: Uri): Boolean = "${url.scheme}://${url.encodedAuthority}" in DISCORD_ORIGINS
++
+     const val JS_BUNDLE_URL = "https://vde-builds.nin0.dev/vencord/browser.js"
+     const val EQUICORD_BUNDLE_URL = "https://vde-builds.nin0.dev/equicord/browser.js"
+ }
+diff --git a/app/src/main/java/com/nin0dev/vendroid/webview/DiscordLayout.kt b/app/src/main/java/com/nin0dev/vendroid/webview/DiscordLayout.kt
+new file mode 100644
+index 0000000..9c4d81a
+--- /dev/null
++++ b/app/src/main/java/com/nin0dev/vendroid/webview/DiscordLayout.kt
+@@ -0,0 +1,52 @@
++package com.nin0dev.vendroid.webview
++
++import android.app.Activity
++import android.content.Context
++import android.content.res.Configuration
++import android.view.Display
++import android.view.WindowInsets
++import android.webkit.WebView
++
++internal class DiscordLayout(private val activity: Activity, private val webView: WebView) {
++    private val preferences = activity.getSharedPreferences("settings", Context.MODE_PRIVATE)
++    private val mobileUserAgent = webView.settings.userAgentString
++
++    @Volatile
++    var isDesktop = false
++        private set
++
++    fun update(): Boolean {
++        val desktop = when (preferences.getString(PREFERENCE, null)) {
++            "desktop" -> true
++            "mobile" -> false
++            "auto" -> isDesktopWindow()
++            else -> preferences.getBoolean("desktopMode", false) || isDesktopWindow()
++        }
++        if (desktop == isDesktop) return false
++        webView.stopLoading()
++        isDesktop = desktop
++        webView.settings.userAgentString = if (desktop) desktopUserAgent() else mobileUserAgent
++        return true
++    }
++
++    private fun isDesktopWindow(): Boolean {
++        val decor = activity.window.decorView
++        val caption = decor.rootWindowInsets
++            ?.getInsetsIgnoringVisibility(WindowInsets.Type.captionBar())
++        val docked = (activity.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
++            Configuration.UI_MODE_TYPE_DESK
++        return docked || (caption?.top ?: 0) > 0 ||
++            (activity.display?.displayId ?: Display.DEFAULT_DISPLAY) != Display.DEFAULT_DISPLAY
++    }
++
++    private fun desktopUserAgent(): String {
++        val engine = Regex("""Chrome/(\d+)(?:\.\d+){3}""").find(mobileUserAgent)?.groupValues?.get(1)
++        return if (engine == null) mobileUserAgent else
++            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
++                "(KHTML, like Gecko) Chrome/$engine.0.0.0 Safari/537.36"
++    }
++
++    companion object {
++        const val PREFERENCE = "layoutMode"
++    }
++}
+diff --git a/app/src/main/java/com/nin0dev/vendroid/webview/VWebviewClient.kt b/app/src/main/java/com/nin0dev/vendroid/webview/VWebviewClient.kt
+index e8163a2..425a009 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/webview/VWebviewClient.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/webview/VWebviewClient.kt
+@@ -10,6 +10,7 @@ import android.webkit.WebView
+ import android.webkit.WebViewClient
+ import android.widget.Toast
+ import androidx.annotation.RequiresApi
++import com.nin0dev.vendroid.utils.Constants
+ import java.io.IOException
+ import java.lang.Exception
+ import java.net.HttpURLConnection
+@@ -18,9 +19,10 @@ import java.net.URL
+ class VWebviewClient(private val onContentReady: (WebView) -> Unit) : WebViewClient() {
+     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+         val url = request.url
+-        if ("discord.com" == url.authority || "about:blank" == url.toString()) {
++        if (Constants.isDiscordUrl(url) || "about:blank" == url.toString()) {
+             return false
+         }
++        if (!request.isForMainFrame) return true
+         val intent = Intent(Intent.ACTION_VIEW, url)
+         view.context.startActivity(intent)
+         return true
+diff --git a/app/src/main/java/com/nin0dev/vendroid/webview/VencordNative.kt b/app/src/main/java/com/nin0dev/vendroid/webview/VencordNative.kt
+index 3247785..79434ec 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/webview/VencordNative.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/webview/VencordNative.kt
+@@ -62,6 +62,7 @@ class VencordNative(private val activity: MainActivity, private val wv: WebView)
+ 
+     @JavascriptInterface
+     fun getBool(id: String, defaultValue: Boolean): Boolean {
++        if (id == "desktopMode") return activity.isDiscordDesktop()
+         val sPrefs = activity.getSharedPreferences("settings", Context.MODE_PRIVATE)
+         return try {
+             sPrefs.getBoolean(id, defaultValue);
+@@ -72,11 +73,13 @@ class VencordNative(private val activity: MainActivity, private val wv: WebView)
+ 
+     @JavascriptInterface
+     fun setString(id: String, value: String) {
++        if (id == DiscordLayout.PREFERENCE && value !in setOf("auto", "mobile", "desktop")) return
+         val sPrefs = activity.getSharedPreferences("settings", Context.MODE_PRIVATE)
+         val e = sPrefs.edit()
+         if(id == "clientMod") e.putInt("lastMajorUpdateThatUserHasUpdatedVencord", 0)
+         e.putString(id, value)
+         e.apply()
++        if (id == DiscordLayout.PREFERENCE) activity.runOnUiThread { activity.updateDiscordLayout() }
+     }
+ 
+     @JavascriptInterface
+@@ -84,7 +87,9 @@ class VencordNative(private val activity: MainActivity, private val wv: WebView)
+         val sPrefs = activity.getSharedPreferences("settings", Context.MODE_PRIVATE)
+         val e = sPrefs.edit()
+         e.putBoolean(id, value)
++        if (id == "desktopMode") e.putString(DiscordLayout.PREFERENCE, if (value) "desktop" else "auto")
+         e.apply()
++        if (id == "desktopMode") activity.runOnUiThread { activity.updateDiscordLayout() }
+     }
+ 
+     @JavascriptInterface
+diff --git a/app/src/main/java/com/nin0dev/vendroid/webview/WebViewEdgeToEdge.kt b/app/src/main/java/com/nin0dev/vendroid/webview/WebViewEdgeToEdge.kt
+new file mode 100644
+index 0000000..680150c
+--- /dev/null
++++ b/app/src/main/java/com/nin0dev/vendroid/webview/WebViewEdgeToEdge.kt
+@@ -0,0 +1,83 @@
++package com.nin0dev.vendroid.webview
++
++import android.app.Activity
++import android.graphics.Color
++import android.graphics.Insets
++import android.view.View
++import android.view.WindowInsets
++import android.view.WindowInsetsController
++import android.webkit.WebView
++import androidx.core.graphics.ColorUtils
++import androidx.webkit.WebMessageCompat
++import androidx.webkit.WebViewCompat
++import androidx.webkit.WebViewFeature
++import com.google.android.material.color.MaterialColors
++import com.nin0dev.vendroid.R
++import com.nin0dev.vendroid.safeDrawingInsets
++import com.nin0dev.vendroid.utils.Constants
++
++internal object WebViewEdgeToEdge {
++    fun install(activity: Activity, webView: WebView) {
++        val root = webView.parent as View
++        val loader = activity.findViewById<View>(R.id.loading_screen)
++        val quickCss = activity.findViewById<View>(R.id.quickcss)
++        val handledTypes = safeDrawingInsets or WindowInsets.Type.ime()
++        val nativeSurface = MaterialColors.getColor(root, com.google.android.material.R.attr.colorSurface)
++        var pageSurface = nativeSurface
++        var paintedSurface: Int? = null
++        val controller = activity.window.insetsController
++        val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
++            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
++
++        fun updateSurface() {
++            val pageVisible = webView.isShown && loader.visibility != View.VISIBLE &&
++                quickCss.visibility != View.VISIBLE
++            val color = if (pageVisible) pageSurface else nativeSurface
++            if (color != paintedSurface) {
++                root.setBackgroundColor(color)
++                webView.setBackgroundColor(pageSurface)
++                paintedSurface = color
++            }
++            val darkIcons = ColorUtils.calculateContrast(Color.BLACK, color) >=
++                ColorUtils.calculateContrast(Color.WHITE, color)
++            controller?.setSystemBarsAppearance(if (darkIcons) lightBars else 0, lightBars)
++        }
++
++        fun applyInsets(insets: WindowInsets) {
++            val safe = insets.getInsets(handledTypes)
++            root.setPadding(safe.left, safe.top, safe.right, safe.bottom)
++        }
++
++        root.setOnApplyWindowInsetsListener { _, insets ->
++            applyInsets(insets)
++            WindowInsets.Builder(insets)
++                .setInsets(handledTypes, Insets.NONE)
++                .setInsetsIgnoringVisibility(safeDrawingInsets, Insets.NONE)
++                .setDisplayCutout(null)
++                .build()
++        }
++        root.requestApplyInsets()
++        updateSurface()
++        root.viewTreeObserver.addOnGlobalLayoutListener { updateSurface() }
++
++        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
++            WebViewCompat.addWebMessageListener(webView, "VendroidSystemBars", Constants.DISCORD_ORIGINS) {
++                _, message, _, isMainFrame, _ ->
++                if (isMainFrame && message.type == WebMessageCompat.TYPE_STRING) {
++                    val value = message.data
++                    if (value != null && value.matches(Regex("#[0-9a-fA-F]{6}"))) {
++                        pageSurface = Color.parseColor(value)
++                        webView.setBackgroundColor(pageSurface)
++                        updateSurface()
++                    }
++                }
++            }
++        }
++        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
++            val script = activity.resources.openRawResource(R.raw.vendroid_window).bufferedReader().use {
++                it.readText()
++            }
++            WebViewCompat.addDocumentStartJavaScript(webView, script, Constants.DISCORD_ORIGINS)
++        }
++    }
++}
+diff --git a/app/src/main/res/layout/activity_recovery.xml b/app/src/main/res/layout/activity_recovery.xml
+index 8cae142..3e2de49 100755
+--- a/app/src/main/res/layout/activity_recovery.xml
++++ b/app/src/main/res/layout/activity_recovery.xml
+@@ -3,8 +3,7 @@
+     xmlns:app="http://schemas.android.com/apk/res-auto"
+     android:id="@+id/main_layout"
+     android:layout_width="match_parent"
+-    android:layout_height="match_parent"
+-    android:fitsSystemWindows="true">
++    android:layout_height="match_parent">
+ 
+     <androidx.core.widget.NestedScrollView
+         android:layout_width="match_parent"
+@@ -126,4 +125,4 @@
+ 
+     </com.google.android.material.appbar.AppBarLayout>
+ 
+-</androidx.coordinatorlayout.widget.CoordinatorLayout>
+\ No newline at end of file
++</androidx.coordinatorlayout.widget.CoordinatorLayout>
+diff --git a/app/src/main/res/raw/vendroid_window.js b/app/src/main/res/raw/vendroid_window.js
+new file mode 100644
+index 0000000..eb251f7
+--- /dev/null
++++ b/app/src/main/res/raw/vendroid_window.js
+@@ -0,0 +1,82 @@
++(() => {
++    if (window.top !== window) return;
++
++    const css = `
++        html,
++        :where(a, button, input, select, textarea, label, summary, [role], [tabindex], [contenteditable]) {
++            -webkit-tap-highlight-color: color-mix(in srgb, currentColor 16%, transparent);
++        }
++    `;
++    const systemDark = matchMedia("(prefers-color-scheme: dark)");
++    const canvas = document.createElement("canvas");
++    canvas.width = canvas.height = 1;
++    const colors = canvas.getContext("2d", { willReadFrequently: true });
++    let previousColor;
++    let pending = false;
++    let style;
++    const observed = new WeakSet();
++    const attributes = new MutationObserver(scheduleTheme);
++
++    function reportTheme() {
++        pending = false;
++        if (!document.body || !colors || !window.VendroidSystemBars) return;
++        const root = document.documentElement;
++        const explicitLight = root.classList.contains("theme-light") ||
++            document.body.classList.contains("theme-light");
++        const explicitDark = [root, document.body].some(element =>
++            ["theme-dark", "theme-darker", "theme-midnight"].some(name => element.classList.contains(name)));
++        colors.fillStyle = explicitLight ? "#ffffff" : explicitDark || systemDark.matches ? "#1a1a1e" : "#ffffff";
++        colors.fillRect(0, 0, 1, 1);
++        for (const element of [root, document.body, document.getElementById("app-mount")]) {
++            if (!element) continue;
++            colors.fillStyle = getComputedStyle(element).backgroundColor;
++            colors.fillRect(0, 0, 1, 1);
++        }
++        const rgb = colors.getImageData(0, 0, 1, 1).data;
++        const color = "#" + [...rgb].slice(0, 3).map(value => value.toString(16).padStart(2, "0")).join("");
++        if (color !== previousColor) {
++            previousColor = color;
++            window.VendroidSystemBars.postMessage(color);
++        }
++    }
++
++    function scheduleTheme() {
++        if (pending) return;
++        pending = true;
++        requestAnimationFrame(reportTheme);
++    }
++
++    function prepareDocument() {
++        if (!document.head) return;
++        if (!style) {
++            style = document.createElement("style");
++            style.textContent = css;
++            document.head.append(style);
++        }
++        for (const element of [document.documentElement, document.body, document.getElementById("app-mount")]) {
++            if (element && !observed.has(element)) {
++                attributes.observe(element, { attributes: true, attributeFilter: ["class", "style"] });
++                observed.add(element);
++            }
++        }
++        scheduleTheme();
++    }
++
++    const sheets = new MutationObserver(prepareDocument);
++    const parser = new MutationObserver(prepareDocument);
++    parser.observe(document, { childList: true, subtree: true });
++    function ready() {
++        parser.disconnect();
++        prepareDocument();
++        if (document.head) sheets.observe(document.head, { childList: true, subtree: true, characterData: true });
++    }
++    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ready, { once: true });
++    else ready();
++    prepareDocument();
++    document.addEventListener("load", event => {
++        if (event.target instanceof HTMLLinkElement) scheduleTheme();
++    }, true);
++    window.addEventListener("pageshow", scheduleTheme);
++    document.addEventListener("visibilitychange", scheduleTheme);
++    systemDark.addEventListener("change", scheduleTheme);
++})();
+diff --git a/app/src/main/res/values-night/themes.xml b/app/src/main/res/values-night/themes.xml
+index c817c91..a60fcc2 100755
+--- a/app/src/main/res/values-night/themes.xml
++++ b/app/src/main/res/values-night/themes.xml
+@@ -27,5 +27,11 @@
+         <item name="colorOnSurfaceInverse">@color/md_theme_dark_inverseOnSurface</item>
+         <item name="colorSurfaceInverse">@color/md_theme_dark_inverseSurface</item>
+         <item name="colorPrimaryInverse">@color/md_theme_dark_inversePrimary</item>
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarDividerColor">@android:color/transparent</item>
++        <item name="android:windowLightStatusBar">false</item>
++        <item name="android:windowLightNavigationBar">false</item>
++        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+     </style>
+ </resources>
+diff --git a/app/src/main/res/values/themes.xml b/app/src/main/res/values/themes.xml
+index fe2eaaf..8af132e 100755
+--- a/app/src/main/res/values/themes.xml
++++ b/app/src/main/res/values/themes.xml
+@@ -27,8 +27,11 @@
+         <item name="colorOnSurfaceInverse">@color/md_theme_light_inverseOnSurface</item>
+         <item name="colorSurfaceInverse">@color/md_theme_light_inverseSurface</item>
+         <item name="colorPrimaryInverse">@color/md_theme_light_inversePrimary</item>
+-        <item name="android:windowTranslucentNavigation">true</item>
+-        <item name="android:windowDrawsSystemBarBackgrounds">false</item>
+-        <item name="android:windowTranslucentStatus">true</item>
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarDividerColor">@android:color/transparent</item>
++        <item name="android:windowLightStatusBar">true</item>
++        <item name="android:windowLightNavigationBar">true</item>
++        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+     </style>
+ </resources>

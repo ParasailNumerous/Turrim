@@ -1,0 +1,190 @@
+From fc86929fac71310178ed1bde0ee23886c3efb7b2 Mon Sep 17 00:00:00 2001
+From: Terra <terra@localhost>
+Date: Fri, 4 Dec 2026 23:46:56 -0500
+Subject: [PATCH] Export Android Material accents and semantic color roles
+
+
+diff --git a/app/src/main/java/com/nin0dev/vendroid/webview/VencordNative.kt b/app/src/main/java/com/nin0dev/vendroid/webview/VencordNative.kt
+index 7c469eb..63b3397 100755
+--- a/app/src/main/java/com/nin0dev/vendroid/webview/VencordNative.kt
++++ b/app/src/main/java/com/nin0dev/vendroid/webview/VencordNative.kt
+@@ -1,17 +1,21 @@
+ package com.nin0dev.vendroid.webview
+ 
++import android.R.color as SystemColor
+ import android.content.ComponentName
+ import android.content.Context
+ import android.content.pm.PackageManager
+ import android.content.res.Configuration
+ import android.os.Build
+ import android.util.Log
+-import android.util.TypedValue
+ import android.view.View.GONE
+ import android.view.View.VISIBLE
++import android.view.ContextThemeWrapper
+ import android.webkit.JavascriptInterface
+ import android.webkit.WebView
+ import android.widget.LinearLayout
++import com.google.android.material.R.attr as MaterialAttr
++import com.google.android.material.color.DynamicColors
++import com.google.android.material.color.MaterialColors
+ import com.google.android.material.textfield.TextInputEditText
+ import com.nin0dev.vendroid.BuildConfig
+ import com.nin0dev.vendroid.MainActivity
+@@ -142,41 +146,125 @@ class VencordNative(private val activity: MainActivity, private val wv: WebView)
+     fun getAccentColor(): String {
+         val isDark = (activity.resources.configuration.uiMode and
+                 Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+-        val tv = TypedValue()
+-        if (isDark) {
+-            activity.theme.resolveAttribute(
+-                com.google.android.material.R.attr.colorSurfaceInverse,
+-                tv,
+-                true
++        fun color(attribute: Int): String = String.format(
++            "#%06X", 0xFFFFFF and MaterialColors.getColor(activity, attribute, "MaterialYou")
++        )
++        val inverseSurface = color(MaterialAttr.colorSurfaceInverse)
++        val inverseText = color(MaterialAttr.colorOnSurfaceInverse)
++        val primary = color(MaterialAttr.colorPrimary)
++        val inversePrimary = color(MaterialAttr.colorPrimaryInverse)
++        return JSONObject().apply {
++            put("light", if (isDark) inverseSurface else inverseText)
++            put("dark", if (isDark) inverseText else inverseSurface)
++            put("lightAccent", if (isDark) inversePrimary else primary)
++            put("darkAccent", if (isDark) primary else inversePrimary)
++            put("rolesVersion", 1)
++            put("lightRoles", materialRolePalette(false))
++            put("darkRoles", materialRolePalette(true))
++        }.toString()
++    }
++
++    private fun materialRolePalette(dark: Boolean): JSONObject {
++        val configuration = Configuration(activity.resources.configuration).apply {
++            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
++                if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
++        }
++        val base = ContextThemeWrapper(activity.createConfigurationContext(configuration), R.style.AppTheme)
++        val context = DynamicColors.wrapContextIfAvailable(base)
++        fun hex(color: Int) = String.format("#%06X", 0xFFFFFF and color)
++        return JSONObject().apply {
++            fun putSystemRole(name: String, light: Int, darkResource: Int = light) {
++                put(name, hex(context.getColor(if (dark) darkResource else light)))
++            }
++
++            putSystemRole("background", SystemColor.system_background_light, SystemColor.system_background_dark)
++            putSystemRole("on-background", SystemColor.system_on_background_light, SystemColor.system_on_background_dark)
++            putSystemRole("surface", SystemColor.system_surface_light, SystemColor.system_surface_dark)
++            putSystemRole("surface-dim", SystemColor.system_surface_dim_light, SystemColor.system_surface_dim_dark)
++            putSystemRole("surface-bright", SystemColor.system_surface_bright_light, SystemColor.system_surface_bright_dark)
++            putSystemRole("surface-container-lowest", SystemColor.system_surface_container_lowest_light, SystemColor.system_surface_container_lowest_dark)
++            putSystemRole("surface-container-low", SystemColor.system_surface_container_low_light, SystemColor.system_surface_container_low_dark)
++            putSystemRole("surface-container", SystemColor.system_surface_container_light, SystemColor.system_surface_container_dark)
++            putSystemRole("surface-container-high", SystemColor.system_surface_container_high_light, SystemColor.system_surface_container_high_dark)
++            putSystemRole("surface-container-highest", SystemColor.system_surface_container_highest_light, SystemColor.system_surface_container_highest_dark)
++            putSystemRole("on-surface", SystemColor.system_on_surface_light, SystemColor.system_on_surface_dark)
++            putSystemRole("surface-variant", SystemColor.system_surface_variant_light, SystemColor.system_surface_variant_dark)
++            putSystemRole("on-surface-variant", SystemColor.system_on_surface_variant_light, SystemColor.system_on_surface_variant_dark)
++            putSystemRole("outline", SystemColor.system_outline_light, SystemColor.system_outline_dark)
++            putSystemRole("outline-variant", SystemColor.system_outline_variant_light, SystemColor.system_outline_variant_dark)
++            putSystemRole("primary", SystemColor.system_primary_light, SystemColor.system_primary_dark)
++            putSystemRole("on-primary", SystemColor.system_on_primary_light, SystemColor.system_on_primary_dark)
++            putSystemRole("primary-container", SystemColor.system_primary_container_light, SystemColor.system_primary_container_dark)
++            putSystemRole("on-primary-container", SystemColor.system_on_primary_container_light, SystemColor.system_on_primary_container_dark)
++            putSystemRole("secondary", SystemColor.system_secondary_light, SystemColor.system_secondary_dark)
++            putSystemRole("on-secondary", SystemColor.system_on_secondary_light, SystemColor.system_on_secondary_dark)
++            putSystemRole("secondary-container", SystemColor.system_secondary_container_light, SystemColor.system_secondary_container_dark)
++            putSystemRole("on-secondary-container", SystemColor.system_on_secondary_container_light, SystemColor.system_on_secondary_container_dark)
++            putSystemRole("tertiary", SystemColor.system_tertiary_light, SystemColor.system_tertiary_dark)
++            putSystemRole("on-tertiary", SystemColor.system_on_tertiary_light, SystemColor.system_on_tertiary_dark)
++            putSystemRole("tertiary-container", SystemColor.system_tertiary_container_light, SystemColor.system_tertiary_container_dark)
++            putSystemRole("on-tertiary-container", SystemColor.system_on_tertiary_container_light, SystemColor.system_on_tertiary_container_dark)
++            putSystemRole("error", SystemColor.system_error_light, SystemColor.system_error_dark)
++            putSystemRole("on-error", SystemColor.system_on_error_light, SystemColor.system_on_error_dark)
++            putSystemRole("error-container", SystemColor.system_error_container_light, SystemColor.system_error_container_dark)
++            putSystemRole("on-error-container", SystemColor.system_on_error_container_light, SystemColor.system_on_error_container_dark)
++
++            putSystemRole("primary-fixed", SystemColor.system_primary_fixed)
++            putSystemRole("primary-fixed-dim", SystemColor.system_primary_fixed_dim)
++            putSystemRole("secondary-fixed", SystemColor.system_secondary_fixed)
++            putSystemRole("secondary-fixed-dim", SystemColor.system_secondary_fixed_dim)
++            putSystemRole("tertiary-fixed", SystemColor.system_tertiary_fixed)
++            putSystemRole("tertiary-fixed-dim", SystemColor.system_tertiary_fixed_dim)
++            putSystemRole("on-primary-fixed", SystemColor.system_on_primary_fixed)
++            putSystemRole("on-primary-fixed-variant", SystemColor.system_on_primary_fixed_variant)
++            putSystemRole("on-secondary-fixed", SystemColor.system_on_secondary_fixed)
++            putSystemRole("on-secondary-fixed-variant", SystemColor.system_on_secondary_fixed_variant)
++            putSystemRole("on-tertiary-fixed", SystemColor.system_on_tertiary_fixed)
++            putSystemRole("on-tertiary-fixed-variant", SystemColor.system_on_tertiary_fixed_variant)
++
++            fun putInverseRole(name: String, light: Int, darkResource: Int, fallback: Int) {
++                if (Build.VERSION.SDK_INT >= 37) putSystemRole(name, light, darkResource)
++                else put(name, hex(MaterialColors.getColor(context, fallback, "MaterialYou")))
++            }
++
++            putInverseRole(
++                "inverse-surface", SystemColor.system_inverse_surface_light,
++                SystemColor.system_inverse_surface_dark, MaterialAttr.colorSurfaceInverse
++            )
++            putInverseRole(
++                "inverse-on-surface", SystemColor.system_inverse_on_surface_light,
++                SystemColor.system_inverse_on_surface_dark, MaterialAttr.colorOnSurfaceInverse
+             )
+-            val lm = String.format("#%06X", 0xFFFFFF and tv.data);
+-            activity.theme.resolveAttribute(
+-                com.google.android.material.R.attr.colorOnSurfaceInverse,
+-                tv,
+-                true
++            putInverseRole(
++                "inverse-primary", SystemColor.system_inverse_primary_light,
++                SystemColor.system_inverse_primary_dark, MaterialAttr.colorPrimaryInverse
+             )
+-            val dm = String.format("#%06X", 0xFFFFFF and tv.data);
+-            return JSONObject().apply {
+-                put("light", lm)
+-                put("dark", dm)
+-            }.toString()
+-        } else {
+-            activity.theme.resolveAttribute(
+-                com.google.android.material.R.attr.colorOnSurfaceInverse,
+-                tv,
+-                true
++            put("surface-tint", getString("primary"))
++            put("shadow", "#000000")
++            put("scrim", "#000000")
++            val extendedSeeds = mapOf(
++                "positive" to "#146C2E", "info" to "#005AC1", "warning" to "#7A5900",
++                "cyan" to "#006874", "orange" to "#8B5000", "pink" to "#984061",
++                "purple" to "#6750A4", "yellow" to "#7A5900"
+             )
+-            val lm = String.format("#%06X", 0xFFFFFF and tv.data);
+-            activity.theme.resolveAttribute(
+-                com.google.android.material.R.attr.colorSurfaceInverse,
+-                tv,
+-                true
++            val primaryColor = android.graphics.Color.parseColor(getString("primary"))
++            extendedSeeds.forEach { (name, seed) ->
++                val harmonized = MaterialColors.harmonize(android.graphics.Color.parseColor(seed), primaryColor)
++                val colors = MaterialColors.getColorRoles(harmonized, !dark)
++                put("ext-$name", hex(colors.accent))
++                put("on-ext-$name", hex(colors.onAccent))
++                put("ext-$name-container", hex(colors.accentContainer))
++                put("on-ext-$name-container", hex(colors.onAccentContainer))
++            }
++            val ansi = mapOf(
++                "black" to "#000000", "red" to "#AA0000", "green" to "#00AA00",
++                "yellow" to "#AA5500", "blue" to "#0000AA", "magenta" to "#AA00AA",
++                "cyan" to "#00AAAA", "white" to "#AAAAAA", "bright-black" to "#555555",
++                "bright-red" to "#FF5555", "bright-green" to "#55FF55", "bright-yellow" to "#FFFF55",
++                "bright-blue" to "#5555FF", "bright-magenta" to "#FF55FF", "bright-cyan" to "#55FFFF",
++                "bright-white" to "#FFFFFF"
+             )
+-            val dm = String.format("#%06X", 0xFFFFFF and tv.data);
+-            return JSONObject().apply {
+-                put("light", lm)
+-                put("dark", dm)
+-            }.toString()
++            ansi.forEach { (name, value) -> put("ext-ansi-$name", value) }
+         }
+     }
+ }

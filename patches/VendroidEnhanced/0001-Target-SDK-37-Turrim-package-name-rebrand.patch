@@ -1,0 +1,72 @@
+From 6e53c8022d1e1adf73ed123bc006237ec51c8960 Mon Sep 17 00:00:00 2001
+From: Terra <terra@localhost>
+Date: Tue, 1 Dec 2026 23:25:22 -0500
+Subject: [PATCH] Target Android 17 and set the Turrim application ID
+
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 10fff84..9915190 100755
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -5,21 +5,18 @@ plugins {
+ 
+ android {
+     namespace 'com.nin0dev.vendroid'
+-    compileSdk 34
++    compileSdk 37
+ 
+     defaultConfig {
+-        applicationId "com.nin0dev.vendroid"
+-        minSdk 26
+-        targetSdk 34
++        applicationId "com.parasail.turrim"
++        minSdk 34
++        targetSdk 37
++        resValue "string", "application_id", applicationId
+         versionCode 19
+         versionName "1.11.1"
+     }
+ 
+     buildTypes {
+-        debug {
+-            applicationIdSuffix ".debug"
+-        }
+-
+         release {
+             minifyEnabled false
+         }
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 239f54f..4bb0ea7 100755
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -1,7 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+-    xmlns:tools="http://schemas.android.com/tools"
+-    package="com.nin0dev.vendroid">
++    xmlns:tools="http://schemas.android.com/tools">
+ 
+     <uses-permission android:name="android.permission.INTERNET" />
+ 
+@@ -140,4 +139,4 @@
+         </activity-alias>
+     </application>
+ 
+-</manifest>
+\ No newline at end of file
++</manifest>
+diff --git a/app/src/main/res/xml/shortcuts.xml b/app/src/main/res/xml/shortcuts.xml
+index 76023e0..80150e5 100755
+--- a/app/src/main/res/xml/shortcuts.xml
++++ b/app/src/main/res/xml/shortcuts.xml
+@@ -7,7 +7,7 @@
+         android:shortcutLongLabel="@string/recovery_shortcut_name">
+         <intent
+             android:action="android.intent.action.VIEW"
+-            android:targetPackage="com.nin0dev.vendroid"
++            android:targetPackage="@string/application_id"
+             android:targetClass="com.nin0dev.vendroid.RecoveryActivity" />
+     </shortcut>
+-</shortcuts>
+\ No newline at end of file
++</shortcuts>

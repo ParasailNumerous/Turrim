@@ -1,0 +1,122 @@
+From e7f61002317dfba5dc05047b2d85ea76ecdad04f Mon Sep 17 00:00:00 2001
+From: Terra <terra@localhost>
+Date: Fri, 4 Dec 2026 23:49:44 -0500
+Subject: [PATCH] Restore message search and pins in the compact toolbar
+
+
+diff --git a/index.tsx b/index.tsx
+index 8a99b07..7cbf3b0 100644
+--- a/index.tsx
++++ b/index.tsx
+@@ -1,7 +1,7 @@
+ /* eslint-disable simple-header/header */
+ 
+ import "./style.css";
+-import "./mstyle.css?managed";
++import mobileStyle from "./mstyle.css?managed";
+ 
+ import { definePluginSettings } from "@api/Settings";
+ import { enableStyle } from "@api/Styles";
+@@ -12,6 +12,7 @@ import { wrapTab } from "@components/settings/tabs/BaseTab";
+ import type SettingsPlugin from "@plugins/_core/settings";
+ import { Margins } from "@utils/margins";
+ import definePlugin, { OptionType } from "@utils/types";
++import type { ReactElement, ReactNode } from "react";
+ import { findByPropsLazy } from "@webpack";
+ import { Alerts } from "@webpack/common";
+ 
+@@ -24,7 +25,6 @@ import { ABANDONWARE_SUPPORT_ID, EQUICORD_SUPPORT_ID, VENCORD_SUPPORT_ID } from
+ 
+ export let contributors: any[] = [];
+ const ChannelSidebarActions = findByPropsLazy("toggleMembersSection");
+-const PlatformUtils = findByPropsLazy("isAndroidWeb");
+ 
+ let isMembersVisible = false;
+ let isSidebarVisible = true;
+@@ -86,17 +86,26 @@ export default definePlugin({
+                 replace: "$1$self.hasNativeBridge()?(0,$4)($self.ConnectionStatus,{connecting:$2,connected:$3}):",
+             },
+         },
++        {
++            find: 'name:"Search"',
++            replacement: {
++                match: /(let \i=null!=\i&&!\i;return )(\i\.\i)\?(\i):(.{0,70}?children:\[)(\i),(?=\i&&!\(0,\i\.\i\)\(\i\)\?\(0,\i\.jsx\)\(\i,\{guildId:)/,
++                replace: "$1$2&&!$self.isMobileLayout()?$3:$4$2?$self.compactToolbar($3,$5):$5,",
++            },
++        },
+         {
+             find: '"chat input type must be set"',
+-            replacement: [
+-                {
+-                    match: /(\i.\i.useSetting\(\))&&!\(0,\i.isAndroidWeb\)\(\)/,
+-                    replace: "$1",
+-                },
+-            ],
+-            all: true,
++            replacement: {
++                match: /(!?\i\.\i.useSetting\(\))&&!\(0,\i\.(?:isAndroidWeb|\i)\)\(\)(?=&&null!=window.ResizeObserver)/,
++                replace: "$1",
++            },
+         },
+     ],
++    isMobileLayout: () => window.VencordMobileNative?.getBool("desktopMode", true) === false,
++    compactToolbar(mobile: ReactNode, desktop: ReactNode) {
++        const pins = Array.isArray(desktop) ? desktop.find((item: ReactElement | null) => item?.key === "pins") : null;
++        return <>{mobile}{pins}</>;
++    },
+     ConnectionStatus,
+     hasNativeBridge: () => Boolean(window.VencordMobileNative),
+     prepareSettings() {
+@@ -118,6 +127,8 @@ export default definePlugin({
+     async start() {
+         this.prepareSettings();
+         if (window.VencordMobileNative) window.addEventListener("vendroid:foreground", resumeGateway);
++        if (this.isMobileLayout()) enableStyle(mobileStyle);
++
+         // Populate badges
+         try {
+             contributors = (await (
+@@ -127,19 +138,6 @@ export default definePlugin({
+             ).json()).contributors;
+         } catch { }
+ 
+-        if (!window.VencordMobileNative.getBool("desktopMode", false) && PlatformUtils.isAndroidWeb()) {
+-            try {
+-                enableStyle("mstyle");
+-            } catch { }
+-            setInterval(() => {
+-                const screenWidth = screen.availWidth;
+-
+-                const style = document.querySelector("#vde-screen-width") || document.createElement("style");
+-                style.setAttribute("id", "vde-screen-width");
+-                style.textContent = `: root { --screen - width: ${screenWidth}px }`;
+-                document.head.appendChild(style);
+-            }, 1000);
+-        }
+         setInterval(() => {
+             updatePanelsStatus();
+         }, 1000);
+diff --git a/mstyle.css b/mstyle.css
+index e65c7da..fe411df 100644
+--- a/mstyle.css
++++ b/mstyle.css
+@@ -23,4 +23,17 @@ div[class^="prompt_"] {
+     div[class^="scrollerContent"] {
+         padding: 20px !important;
+     }
+-}
+\ No newline at end of file
++}
++
++[class^="toolbar_"] > [class^="search_"] {
++    inline-size: clamp(88px, 28vw, 160px);
++}
++
++[class^="toolbar_"] > [class^="search_"] [role="combobox"] {
++    min-inline-size: 0;
++}
++
++[class^="searchResultsWrap_"] {
++    min-inline-size: 0;
++    max-inline-size: 100%;
++}

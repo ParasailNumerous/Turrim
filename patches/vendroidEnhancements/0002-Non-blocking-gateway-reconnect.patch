@@ -1,0 +1,147 @@
+From a0591ddd13a2255554dfe8877ea2654b6e7d2e30 Mon Sep 17 00:00:00 2001
+From: Terra <terra@localhost>
+Date: Fri, 4 Dec 2026 23:49:43 -0500
+Subject: [PATCH] Keep Discord interactive and show status while reconnecting
+
+
+diff --git a/components/ConnectionStatus.tsx b/components/ConnectionStatus.tsx
+new file mode 100644
+index 0000000..b20e822
+--- /dev/null
++++ b/components/ConnectionStatus.tsx
+@@ -0,0 +1,38 @@
++import ErrorBoundary from "@components/ErrorBoundary";
++import { findStore } from "@webpack";
++import { useEffect, useRef } from "@webpack/common";
++
++let hasConnected = false;
++
++export function resumeGateway() {
++    if (!hasConnected) return;
++
++    const socket = findStore("GatewayConnectionStore")?.getSocket?.();
++    socket?.expeditedHeartbeat?.(5000, "Vendroid foreground", true, false);
++}
++
++export const ConnectionStatus = ErrorBoundary.wrap(({ connecting, connected }: {
++    connecting: boolean;
++    connected: boolean;
++}) => {
++    const notifiedNative = useRef(false);
++    useEffect(() => {
++        if (!connected) return;
++        hasConnected = true;
++        if (!notifiedNative.current) {
++            notifiedNative.current = true;
++            window.VencordMobileNative?.onDiscordReady?.();
++        }
++    }, [connected]);
++
++    return (
++        <div className="vde-connection-status" role="status">
++            {connecting && !connected && (
++                <span>
++                    <span className="vde-connection-spinner" aria-hidden="true" />
++                    {hasConnected ? "Reconnecting…" : "Connecting…"}
++                </span>
++            )}
++        </div>
++    );
++});
+diff --git a/index.tsx b/index.tsx
+index 1715a4c..8a99b07 100644
+--- a/index.tsx
++++ b/index.tsx
+@@ -17,6 +17,7 @@ import { Alerts } from "@webpack/common";
+ 
+ import myself from ".";
+ import gitHash from "~git-hash";
++import { ConnectionStatus, resumeGateway } from "./components/ConnectionStatus";
+ import { UpdaterTab } from "./components/UpdaterTab";
+ import { SettingsTab } from "./settings/components/SettingsTab";
+ import { ABANDONWARE_SUPPORT_ID, EQUICORD_SUPPORT_ID, VENCORD_SUPPORT_ID } from "./utils";
+@@ -78,6 +79,13 @@ export default definePlugin({
+         }
+     ],
+     patches: [
++        {
++            find: '"--connecting-container-fade-duration"',
++            replacement: {
++                match: /(let\{isTryingToConnect:(\i),connected:(\i),incident:\i,soundpack:\i,reducedMotion:\i\}=\i;return )(?=\i\?\(0,(\i\.jsx)\))/,
++                replace: "$1$self.hasNativeBridge()?(0,$4)($self.ConnectionStatus,{connecting:$2,connected:$3}):",
++            },
++        },
+         {
+             find: '"chat input type must be set"',
+             replacement: [
+@@ -89,6 +97,8 @@ export default definePlugin({
+             all: true,
+         },
+     ],
++    ConnectionStatus,
++    hasNativeBridge: () => Boolean(window.VencordMobileNative),
+     prepareSettings() {
+         (Vencord.Plugins.plugins.Settings as typeof SettingsPlugin).customEntries.push({
+             key: "vc-vdenhanced-updater",
+@@ -102,8 +112,12 @@ export default definePlugin({
+             Icon: VesktopSettingsIcon
+         });
+     },
++    stop() {
++        window.removeEventListener("vendroid:foreground", resumeGateway);
++    },
+     async start() {
+         this.prepareSettings();
++        if (window.VencordMobileNative) window.addEventListener("vendroid:foreground", resumeGateway);
+         // Populate badges
+         try {
+             contributors = (await (
+diff --git a/style.css b/style.css
+index 54b9d76..962bf8d 100644
+--- a/style.css
++++ b/style.css
+@@ -56,3 +56,44 @@
+ div[data-list-id="audit-log"] {
+     width: 70% !important;
+ }
++
++.vde-connection-status {
++    position: fixed;
++    z-index: 1000;
++    inset-block-start: calc(env(safe-area-inset-top, 0px) + 12px);
++    inset-inline: 0;
++    display: flex;
++    justify-content: center;
++    pointer-events: none;
++}
++
++.vde-connection-status > span {
++    padding: 8px 16px;
++    border-radius: 999px;
++    background: var(--background-floating, #202128);
++    color: var(--text-normal, #fff);
++    box-shadow: 0 2px 8px #0004;
++}
++
++.vde-connection-spinner {
++    display: inline-block;
++    box-sizing: border-box;
++    width: 16px;
++    height: 16px;
++    margin-right: 8px;
++    vertical-align: middle;
++    border: 2px solid currentColor;
++    border-right-color: transparent;
++    border-radius: 50%;
++    animation: vde-connection-spin 900ms linear infinite;
++}
++
++@keyframes vde-connection-spin {
++    to { transform: rotate(1turn); }
++}
++
++@media (prefers-reduced-motion: reduce) {
++    .vde-connection-spinner {
++        animation-duration: 6s;
++    }
++}
