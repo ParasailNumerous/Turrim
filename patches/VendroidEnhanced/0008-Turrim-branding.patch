@@ -5,7 +5,7 @@ Subject: [PATCH] Brand Android builds and recovery options as Turrim
 
 
 diff --git a/app/build.gradle b/app/build.gradle
-index 9a9bc9e..5697f1d 100755
+index 9a9bc9e..54a8dee 100755
 --- a/app/build.gradle
 +++ b/app/build.gradle
 @@ -3,6 +3,16 @@ plugins {
@@ -14,7 +14,7 @@ index 9a9bc9e..5697f1d 100755
  
 +def upstreamVersionName = "1.11.1"
 +def upstreamVersionCode = 19L
-+def turrimRevision = 0
++def turrimRevision = 1
 +def turrimVersionCode = upstreamVersionCode * 100L + turrimRevision
 +
 +if (turrimRevision < 0 || turrimRevision > 99 || upstreamVersionCode < 1 ||
